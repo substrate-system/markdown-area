@@ -6,10 +6,10 @@ import { Example } from '../src/index.js'
 test('empty host renders from attribute', async t => {
     document.body.insertAdjacentHTML(
         'beforeend',
-        '<{{component-name}} example="hello"></{{component-name}}>'
+        '<markdown-area example="hello"></markdown-area>'
     )
 
-    const el = await waitFor('{{component-name}}')
+    const el = await waitFor('markdown-area')
     t.ok(el, 'should find the element')
 
     const ref = el.querySelector('[data-ref]')
@@ -22,7 +22,7 @@ test('empty host renders from attribute', async t => {
 })
 
 test('changing attribute updates ref text', async t => {
-    const el = document.querySelector('{{component-name}}')
+    const el = document.querySelector('markdown-area')
     t.ok(el, 'element exists from previous test')
 
     el!.setAttribute('example', 'updated')
@@ -38,7 +38,7 @@ test('changing attribute updates ref text', async t => {
 })
 
 test('click fires tag-prefixed event', async t => {
-    const el = document.querySelector('{{component-name}}')
+    const el = document.querySelector('markdown-area')
     t.ok(el, 'element exists')
 
     const eventName = Example.TAG + ':click'

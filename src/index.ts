@@ -30,7 +30,7 @@ interface ExampleClass {
 }
 
 export const Example:ExampleClass =
-    define('{{component-name}}')
+    define('markdown-area')
         .withProps(p => ({
             example: p.string(),
         }))
@@ -58,12 +58,12 @@ export const Example:ExampleClass =
 
 declare global {
     interface HTMLElementTagNameMap {
-        '{{component-name}}':InstanceType<
+        'markdown-area':InstanceType<
             typeof Example
         >
     }
 
     interface HTMLElementEventMap {
-        '{{component-name}}:click':CustomEvent
+        'markdown-area:click':CustomEvent
     }
 }
