@@ -9,7 +9,7 @@
 [![license](https://img.shields.io/badge/license-Big_Time-blue?style=flat-square)](LICENSE)
 
 
-`<package description goes here>`
+Web component Markdown input, `markdown-area`.
 
 [See a live demo](https://substrate-system.github.io/markdown-area/)
 
