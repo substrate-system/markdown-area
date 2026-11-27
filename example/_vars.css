@@ -1,0 +1,9 @@
+:root {
+    --gray-100: #f2f2f2;
+    --gray-300: #ccc;
+    --gray-500: #888;
+    --gray-900: #222;
+    --accent: #0b5cad;
+    --accent-dark: #7cb8f5;
+    --error: #b00020;
+}

@@ -1,0 +1,97 @@
+body {
+    max-width: 48rem;
+    margin: 0 auto;
+    padding: 1rem;
+    font-family: system-ui, sans-serif;
+    line-height: 1.5;
+    color: var(--gray-900);
+}
+
+main {
+    display: grid;
+    gap: 2rem;
+}
+
+section {
+    display: grid;
+    gap: 0.5rem;
+
+    & h2,
+    & h3 {
+        margin: 0;
+    }
+
+    & pre {
+        margin: 0;
+        padding: 0.5rem;
+        overflow-x: auto;
+        white-space: pre-wrap;
+        background: var(--gray-100);
+    }
+
+    & pre:empty {
+        display: none;
+    }
+}
+
+form {
+    display: grid;
+    gap: 0.5rem;
+
+    & label.inline {
+        display: flex;
+        gap: 0.5rem;
+        align-items: baseline;
+    }
+}
+
+.buttons {
+    display: flex;
+    gap: 0.5rem;
+}
+
+button {
+    font: inherit;
+}
+
+markdown-area,
+textarea {
+    min-height: 4rem;
+    padding: 0.5rem;
+    border: 1px solid var(--gray-300);
+    font: inherit;
+}
+
+markdown-area:user-invalid {
+    border-color: var(--error);
+}
+
+/* The styling example from the README */
+markdown-area.themed {
+    --md-marker-color: var(--gray-500);
+    --md-code-bg: var(--gray-100);
+    --md-link-color: var(--accent);
+
+    max-height: 16rem;
+
+    & .md-heading {
+        font-family: Georgia, serif;
+    }
+}
+
+@media (prefers-color-scheme: dark) {
+    body {
+        color: var(--gray-100);
+        background: var(--gray-900);
+    }
+
+    section pre {
+        background: transparent;
+        border: 1px solid var(--gray-500);
+    }
+
+    markdown-area.themed {
+        --md-code-bg: transparent;
+        --md-link-color: var(--accent-dark);
+    }
+}

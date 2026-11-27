@@ -3,11 +3,12 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Example</title>
+    <title>markdown-area</title>
 
     <!--
       Page level FOUCE guard. Inline, not linked, because it has to
       apply before the first paint. See docs/adr/ADR-006-fouce-mitigation.md
+      and docs/adr/ADR-020-keep-undefined-host-visible.md
     -->
     <style>
         html.reduce-fouce { opacity: 0; }
@@ -21,7 +22,161 @@
     </noscript>
 </head>
 <body>
-    <markdown-area></markdown-area>
+    <header>
+        <h1><code>markdown-area</code></h1>
+        <p>
+            A textarea for Markdown, with a live preview. Every section
+            below matches an example in the README.
+        </p>
+    </header>
+
+    <main>
+        <section id="basic">
+            <h2>Basic use</h2>
+            <label for="basic-area">Message</label>
+            <markdown-area
+                id="basic-area"
+                placeholder="Write some Markdown"
+            ></markdown-area>
+
+            <h3><code>value</code></h3>
+            <pre id="basic-value"></pre>
+
+            <h3>Events</h3>
+            <ol id="basic-log"></ol>
+        </section>
+
+        <section id="form">
+            <h2>Forms</h2>
+            <form id="post">
+                <label for="post-body">
+                    Post (required, 10 to 500 characters)
+                </label>
+                <markdown-area
+                    id="post-body"
+                    name="body"
+                    required
+                    minlength="10"
+                    maxlength="500"
+                >Hello **world**</markdown-area>
+
+                <label class="inline">
+                    <input type="checkbox" id="cancel-shortcut">
+                    Cancel <code>markdown-area:submit</code>, so
+                    Ctrl/Cmd+Enter does not submit the form
+                </label>
+
+                <div class="buttons">
+                    <button type="reset">Reset</button>
+                    <button type="submit">Post</button>
+                </div>
+            </form>
+            <pre id="post-result" aria-live="polite"></pre>
+        </section>
+
+        <section id="fallback">
+            <h2>Fallback textarea</h2>
+            <p>
+                This default value contains raw tags and a closing
+                textarea tag, written inside a fallback textarea. If the
+                script fails to load, the textarea stays and still
+                submits under the same name.
+            </p>
+            <form id="fallback-form">
+                <label for="fallback-notes">Notes</label>
+                <markdown-area id="fallback-notes" name="notes">
+                    <textarea name="notes">
+Raw <b>tags</b> & ampersands, and a &lt;/textarea> tag.</textarea>
+                </markdown-area>
+                <div class="buttons">
+                    <button type="reset">Reset</button>
+                    <button type="submit">Submit</button>
+                </div>
+            </form>
+            <pre id="fallback-result" aria-live="polite"></pre>
+        </section>
+
+        <section id="selection">
+            <h2>Selection and formatting</h2>
+            <p>
+                Select "world", press Ctrl/Cmd+B, then Ctrl/Cmd+Z. Undo
+                restores both the value and the selection.
+            </p>
+            <label for="sel-area">Selection</label>
+            <markdown-area id="sel-area">hello world</markdown-area>
+            <div class="buttons">
+                <button type="button" id="select-world">
+                    Select "world"
+                </button>
+                <button type="button" id="replace-selection">
+                    Replace the selection with "there"
+                </button>
+                <button type="button" id="select-reset">
+                    Set value to "hello world"
+                </button>
+            </div>
+            <p>
+                <code>selectionStart</code>:
+                <output id="sel-start">0</output>,
+                <code>selectionEnd</code>:
+                <output id="sel-end">0</output>
+            </p>
+        </section>
+
+        <section id="server">
+            <h2>Server rendering</h2>
+            <p>
+                In Node, <code>MarkdownArea.render()</code> returns this
+                markup. The page inserts it into a form, where it
+                upgrades into an editable, submittable field.
+            </p>
+            <pre id="server-html"></pre>
+            <form id="server-form">
+                <div id="server-slot"></div>
+                <div class="buttons">
+                    <button type="reset">Reset</button>
+                    <button type="submit">Submit</button>
+                </div>
+            </form>
+            <pre id="server-result" aria-live="polite"></pre>
+        </section>
+
+        <section id="styling">
+            <h2>Styling</h2>
+            <p>
+                Custom colors, a serif heading font, and a height cap.
+                The element scrolls once its content passes the cap.
+            </p>
+            <label for="themed-area">Every token</label>
+            <markdown-area id="themed-area" class="themed">
+# Heading 1
+## Heading 2
+### Heading 3
+
+*emphasis*, **strong**, __underline-bold__, ~~strikethrough~~ and
+`inline code`.
+
+A [link](https://example.com) and https://example.com
+
+> A blockquote with **bold** text
+
+- a list item
+- [x] a done task
+- [ ] an open task
+
+1. first
+2. second
+
+```js
+const x = 1
+```
+
+---
+
+The end.</markdown-area>
+        </section>
+    </main>
+
     <script type="module" src="./index.ts"></script>
-  </body>
+</body>
 </html>

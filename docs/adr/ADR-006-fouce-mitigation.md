@@ -16,6 +16,11 @@ each one appears independently and the layout shifts repeatedly.
 
 ## Decision
 
+> The component-level layer is superseded for `markdown-area` by
+> [ADR-020](ADR-020-keep-undefined-host-visible.md): the stylesheet
+> does not hide the undefined host, so a fallback textarea stays
+> visible if the script fails.
+
 Two layers, at two different scopes.
 
 **Component level, shipped in `src/index.css`.** Each component hides

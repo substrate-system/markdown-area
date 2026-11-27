@@ -2,6 +2,9 @@
 
 **Date:** 2026-07-28
 
+Amended by [ADR-015](ADR-015-native-input-events.md): `input` and
+`change` use native names.
+
 ## Context
 
 Components communicate outward by dispatching events. Plain names like

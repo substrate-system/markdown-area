@@ -2,6 +2,10 @@
 
 **Date:** 2026-07-28
 
+Partly superseded by
+[ADR-017](ADR-017-default-value-from-children.md): the markdown area
+reads its default value from authored children.
+
 ## Context
 
 Custom elements can render into a shadow root or into their own light

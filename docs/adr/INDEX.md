@@ -1,9 +1,11 @@
 # Architecture Decision Records
 
-Conventions for components built from this template. Most of these
-follow [microtags](https://github.com/nicholasgasior/microtags);
-that README is the upstream source, these records say which of its
-options this template picked and why.
+Decisions for `markdown-area`. ADR-001 to ADR-011 were inherited from
+the component template this repo started from; most follow
+[microtags](https://github.com/nicholasgasior/microtags), and say
+which of its options were picked and why. ADR-012 onward are specific
+to the markdown area. Numbers are never reused, so ADR-009 (a
+template-only scaffold decision, removed) is absent.
 
 | # | Decision | Date |
 |---|----------|------|
@@ -15,9 +17,17 @@ options this template picked and why.
 | [ADR-006](ADR-006-fouce-mitigation.md) | Mitigate FOUCE in two layers | 2026-07-28 |
 | [ADR-007](ADR-007-dual-format-distribution.md) | Ship ESM and CJS, keep compiled output out of git | 2026-07-28 |
 | [ADR-008](ADR-008-browser-and-node-tests.md) | Run tests in a real browser and in Node | 2026-07-28 |
-| [ADR-009](ADR-009-self-deleting-scaffold.md) | Scaffold once with a self-deleting CLI | 2026-07-28 |
 | [ADR-010](ADR-010-client-render.md) | Keep the render function in the client bundle | 2026-07-28 |
 | [ADR-011](ADR-011-server-rendering.md) | Server rendering with `Example.render()` | 2026-07-28 |
+| [ADR-012](ADR-012-plaintext-only-contenteditable.md) | Edit in a `plaintext-only` contenteditable | 2026-11-23 |
+| [ADR-013](ADR-013-gfm-with-underline-bold.md) | GFM semantics, with `__text__` as underline-bold | 2026-11-23 |
+| [ADR-014](ADR-014-marked-lexer.md) | Tokenize with the `marked` lexer | 2026-11-23 |
+| [ADR-015](ADR-015-native-input-events.md) | Fire native `input` and `change` from the host (amends ADR-005) | 2026-11-23 |
+| [ADR-016](ADR-016-form-associated-via-microtags.md) | Form-associated through microtags | 2026-11-23 |
+| [ADR-017](ADR-017-default-value-from-children.md) | Take the default value from children, like `<textarea>` (partly supersedes ADR-003) | 2026-11-24 |
+| [ADR-018](ADR-018-host-is-the-textbox.md) | The host is the textbox | 2026-11-24 |
+| [ADR-019](ADR-019-textcontent-is-the-value.md) | The host's `textContent` is always the value | 2026-11-24 |
+| [ADR-020](ADR-020-keep-undefined-host-visible.md) | Keep the undefined host visible (partly supersedes ADR-006) | 2026-11-27 |
 
 These describe `microtags` `^0.1.4`. That version is required, not
 incidental: 0.1.4 is the first version whose `setup()` skips

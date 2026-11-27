@@ -1,10 +1,81 @@
-/**
- * Don't show until JavaScript is instantiated
- */
-markdown-area:not(:defined) {
-	display: none;
-}
-
 markdown-area {
-    background-color: red;
+    --md-marker-color: color-mix(
+        in srgb, currentColor 40%, transparent
+    );
+    --md-code-bg: color-mix(
+        in srgb, currentColor 8%, transparent
+    );
+    --md-link-color: LinkText;
+
+    display: block;
+    white-space: pre-wrap;
+    overflow-y: auto;
+
+    & .md-marker {
+        color: var(--md-marker-color);
+    }
+
+    & .md-em {
+        font-style: italic;
+    }
+
+    & .md-strong {
+        font-weight: bold;
+    }
+
+    & .md-underline-bold {
+        font-weight: bold;
+        text-decoration: underline;
+    }
+
+    & .md-del {
+        text-decoration: line-through;
+    }
+
+    & .md-code {
+        font-family: monospace;
+        background: var(--md-code-bg);
+    }
+
+    & .md-link,
+    & .md-autolink {
+        color: var(--md-link-color);
+    }
+
+    & .md-heading {
+        font-weight: bold;
+    }
+
+    & .md-heading.md-h1 {
+        font-size: 1.5em;
+    }
+
+    & .md-heading.md-h2 {
+        font-size: 1.3em;
+    }
+
+    & .md-heading.md-h3 {
+        font-size: 1.15em;
+    }
+
+    & .md-fenced-code {
+        font-family: monospace;
+        background: var(--md-code-bg);
+    }
+
+    & .md-blockquote {
+        border-left: 3px solid var(--md-marker-color);
+        padding-left: 0.5em;
+    }
+
+    &:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: -1px;
+    }
+
+    &:empty::before {
+        content: attr(placeholder);
+        color: GrayText;
+        pointer-events: none;
+    }
 }
