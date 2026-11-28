@@ -63,19 +63,19 @@ function tokenSpan (cls:string, inner:string):string {
 }
 
 const KIND_CLASS:Record<string, string> = {
-    emphasis: 'md-em',
-    strong: 'md-strong',
-    'underline-bold': 'md-underline-bold',
-    strikethrough: 'md-del',
-    'inline-code': 'md-code',
-    link: 'md-link',
-    autolink: 'md-autolink',
-    heading: 'md-heading',
-    'thematic-break': 'md-hr',
-    'fenced-code': 'md-fenced-code',
-    blockquote: 'md-blockquote',
-    'list-item': 'md-list-item',
-    'task-list-item': 'md-task-list-item',
+    emphasis:'md-em',
+    strong:'md-strong',
+    'underline-bold':'md-underline-bold',
+    strikethrough:'md-del',
+    'inline-code':'md-code',
+    link:'md-link',
+    autolink:'md-autolink',
+    heading:'md-heading',
+    'thematic-break':'md-hr',
+    'fenced-code':'md-fenced-code',
+    blockquote:'md-blockquote',
+    'list-item':'md-list-item',
+    'task-list-item':'md-task-list-item',
 }
 
 const BLOCK_KINDS = new Set([
@@ -90,10 +90,10 @@ const BLOCK_KINDS = new Set([
 function tokenSpanRange (tk:Token):Range {
     const allRanges = collectRanges(tk)
     return {
-        start: Math.min(
+        start:Math.min(
             ...allRanges.map(r => r.start)
         ),
-        end: Math.max(
+        end:Math.max(
             ...allRanges.map(r => r.end)
         ),
     }
@@ -165,8 +165,8 @@ function renderHighlightedFence (
     }
 
     return {
-        html: tokenSpan(KIND_CLASS['fenced-code'], parts.join('')),
-        end: close ? close.end : value.length,
+        html:tokenSpan(KIND_CLASS['fenced-code'], parts.join('')),
+        end:close ? close.end : value.length,
     }
 }
 
@@ -266,40 +266,40 @@ function renderRegionWithChildren (
 
     for (const m of markers) {
         events.push({
-            pos: m.start,
-            type: 'marker-start',
-            range: m,
+            pos:m.start,
+            type:'marker-start',
+            range:m,
         })
         events.push({
-            pos: m.end,
-            type: 'marker-end',
-            range: m,
+            pos:m.end,
+            type:'marker-end',
+            range:m,
         })
     }
 
     for (const child of children) {
         const childSpan = tokenSpanRange(child)
         events.push({
-            pos: childSpan.start,
-            type: 'child-start',
-            range: childSpan,
-            token: child,
+            pos:childSpan.start,
+            type:'child-start',
+            range:childSpan,
+            token:child,
         })
         events.push({
-            pos: childSpan.end,
-            type: 'child-end',
-            range: childSpan,
-            token: child,
+            pos:childSpan.end,
+            type:'child-end',
+            range:childSpan,
+            token:child,
         })
     }
 
     events.sort((a, b) => {
         if (a.pos !== b.pos) return a.pos - b.pos
         const order = {
-            'marker-end': 0,
-            'child-end': 1,
-            'marker-start': 2,
-            'child-start': 3,
+            'marker-end':0,
+            'child-end':1,
+            'marker-start':2,
+            'child-start':3,
         }
         return order[a.type] - order[b.type]
     })

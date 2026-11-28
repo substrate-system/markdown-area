@@ -106,16 +106,16 @@ const MarkdownArea = define('markdown-area')
         } {
             const sel = host.ownerDocument.getSelection()
             if (!sel || sel.rangeCount === 0) {
-                return { start: 0, end: 0 }
+                return { start:0, end:0 }
             }
             const caret = saveCaret(host)
-            return caret ?? { start: 0, end: 0 }
+            return caret ?? { start:0, end:0 }
         }
 
         const history = new UndoHistory({
-            value: storedDefault,
-            selStart: 0,
-            selEnd: 0,
+            value:storedDefault,
+            selStart:0,
+            selEnd:0,
         })
 
         function applyHistoryEntry (entry:{
@@ -126,13 +126,13 @@ const MarkdownArea = define('markdown-area')
             lastHostText = entry.value
             host.innerHTML = renderPreview(entry.value)
             restoreCaret(host, {
-                start: entry.selStart,
-                end: entry.selEnd,
+                start:entry.selStart,
+                end:entry.selEnd,
             })
             syncFormValue()
             dispatching = true
             host.dispatchEvent(
-                new Event('input', { bubbles: true })
+                new Event('input', { bubbles:true })
             )
             dispatching = false
         }
@@ -166,7 +166,7 @@ const MarkdownArea = define('markdown-area')
 
             if (_customError) {
                 internals.setValidity(
-                    { customError: true },
+                    { customError:true },
                     _customError,
                     host
                 )
@@ -178,7 +178,7 @@ const MarkdownArea = define('markdown-area')
                 value === ''
             ) {
                 internals.setValidity(
-                    { valueMissing: true },
+                    { valueMissing:true },
                     'Please fill out this field.',
                     host
                 )
@@ -195,10 +195,10 @@ const MarkdownArea = define('markdown-area')
                     value.length < min
                 ) {
                     internals.setValidity(
-                        { tooShort: true },
+                        { tooShort:true },
                         `Please lengthen this text to ${min}` +
-                            ` characters or more (you are` +
-                            ` currently using` +
+                            ' characters or more (you are' +
+                            ' currently using' +
                             ` ${value.length} characters).`,
                         host
                     )
@@ -214,10 +214,10 @@ const MarkdownArea = define('markdown-area')
                     value.length > max
                 ) {
                     internals.setValidity(
-                        { tooLong: true },
+                        { tooLong:true },
                         `Please shorten this text to ${max}` +
-                            ` characters or less (you are` +
-                            ` currently using` +
+                            ' characters or less (you are' +
+                            ' currently using' +
                             ` ${value.length} characters).`,
                         host
                     )
@@ -246,10 +246,10 @@ const MarkdownArea = define('markdown-area')
                 const s = clamp(v, len)
                 const curEnd = getSelection().end
                 const e = Math.max(s, clamp(curEnd, len))
-                restoreCaret(host, { start: s, end: e })
+                restoreCaret(host, { start:s, end:e })
             },
-            configurable: true,
-            enumerable: true,
+            configurable:true,
+            enumerable:true,
         })
 
         Object.defineProperty(host, 'selectionEnd', {
@@ -261,10 +261,10 @@ const MarkdownArea = define('markdown-area')
                 const e = clamp(v, len)
                 const curStart = getSelection().start
                 const s = Math.min(clamp(curStart, len), e)
-                restoreCaret(host, { start: s, end: e })
+                restoreCaret(host, { start:s, end:e })
             },
-            configurable: true,
-            enumerable: true,
+            configurable:true,
+            enumerable:true,
         })
 
         Object.defineProperty(host, 'setRangeText', {
@@ -303,18 +303,18 @@ const MarkdownArea = define('markdown-area')
 
                 if (mode === 'select') {
                     restoreCaret(host, {
-                        start: s,
-                        end: replEnd,
+                        start:s,
+                        end:replEnd,
                     })
                 } else if (mode === 'start') {
                     restoreCaret(host, {
-                        start: s,
-                        end: s,
+                        start:s,
+                        end:s,
                     })
                 } else if (mode === 'end') {
                     restoreCaret(host, {
-                        start: replEnd,
-                        end: replEnd,
+                        start:replEnd,
+                        end:replEnd,
                     })
                 } else {
                     const sel = getSelection()
@@ -330,13 +330,13 @@ const MarkdownArea = define('markdown-area')
                         ne = s
                     }
                     restoreCaret(host, {
-                        start: ns,
-                        end: ne,
+                        start:ns,
+                        end:ne,
                     })
                 }
             },
-            configurable: true,
-            writable: true,
+            configurable:true,
+            writable:true,
         })
 
         Object.defineProperty(host, 'setSelectionRange', {
@@ -345,21 +345,21 @@ const MarkdownArea = define('markdown-area')
                 const s = clamp(start, len)
                 const e = clamp(end, len)
                 restoreCaret(host, {
-                    start: Math.min(s, e),
-                    end: Math.max(s, e),
+                    start:Math.min(s, e),
+                    end:Math.max(s, e),
                 })
             },
-            configurable: true,
-            writable: true,
+            configurable:true,
+            writable:true,
         })
 
         Object.defineProperty(host, 'select', {
             value () {
                 const len = (host.textContent ?? '').length
-                restoreCaret(host, { start: 0, end: len })
+                restoreCaret(host, { start:0, end:len })
             },
-            configurable: true,
-            writable: true,
+            configurable:true,
+            writable:true,
         })
 
         Object.defineProperty(host, 'value', {
@@ -374,13 +374,13 @@ const MarkdownArea = define('markdown-area')
                 syncFormValue()
                 updateValidity()
                 history.clear({
-                    value: normalized,
-                    selStart: 0,
-                    selEnd: 0,
+                    value:normalized,
+                    selStart:0,
+                    selEnd:0,
                 })
             },
-            configurable: true,
-            enumerable: true,
+            configurable:true,
+            enumerable:true,
         })
 
         Object.defineProperty(host, 'defaultValue', {
@@ -390,8 +390,8 @@ const MarkdownArea = define('markdown-area')
             set (v:string) {
                 _defaultValue = normalizeAndTrim(v)
             },
-            configurable: true,
-            enumerable: true,
+            configurable:true,
+            enumerable:true,
         })
 
         Object.defineProperty(host, 'name', {
@@ -402,48 +402,48 @@ const MarkdownArea = define('markdown-area')
                 host.setAttribute('name', v)
                 syncFormValue()
             },
-            configurable: true,
-            enumerable: true,
+            configurable:true,
+            enumerable:true,
         })
 
         Object.defineProperty(host, 'form', {
             get () {
                 return internals.form
             },
-            configurable: true,
-            enumerable: true,
+            configurable:true,
+            enumerable:true,
         })
 
         Object.defineProperty(host, 'labels', {
             get () {
                 return internals.labels
             },
-            configurable: true,
-            enumerable: true,
+            configurable:true,
+            enumerable:true,
         })
 
         Object.defineProperty(host, 'validity', {
             get () {
                 return internals.validity
             },
-            configurable: true,
-            enumerable: true,
+            configurable:true,
+            enumerable:true,
         })
 
         Object.defineProperty(host, 'checkValidity', {
             value () {
                 return internals.checkValidity()
             },
-            configurable: true,
-            writable: true,
+            configurable:true,
+            writable:true,
         })
 
         Object.defineProperty(host, 'reportValidity', {
             value () {
                 return internals.reportValidity()
             },
-            configurable: true,
-            writable: true,
+            configurable:true,
+            writable:true,
         })
 
         Object.defineProperty(host, 'setCustomValidity', {
@@ -451,8 +451,8 @@ const MarkdownArea = define('markdown-area')
                 _customError = msg
                 updateValidity()
             },
-            configurable: true,
-            writable: true,
+            configurable:true,
+            writable:true,
         })
 
         host.addEventListener('compositionstart', () => {
@@ -484,7 +484,6 @@ const MarkdownArea = define('markdown-area')
                 e.preventDefault()
                 const entry = history.redo()
                 if (entry) applyHistoryEntry(entry)
-                return
             }
         })
 
@@ -507,7 +506,7 @@ const MarkdownArea = define('markdown-area')
                     dispatching = true
                     host.dispatchEvent(
                         new Event('input', {
-                            bubbles: true,
+                            bubbles:true,
                         })
                     )
                     dispatching = false
@@ -525,14 +524,14 @@ const MarkdownArea = define('markdown-area')
                 itype === 'insertText'
             ) ? 'typing' as const : 'other' as const
             history.push({
-                value: lastHostText,
-                selStart: sel.start,
-                selEnd: sel.end,
+                value:lastHostText,
+                selStart:sel.start,
+                selEnd:sel.end,
             }, kind)
 
             dispatching = true
             host.dispatchEvent(
-                new Event('input', { bubbles: true })
+                new Event('input', { bubbles:true })
             )
             dispatching = false
             scheduleRestyle()
@@ -592,11 +591,11 @@ const MarkdownArea = define('markdown-area')
                 const [, indent, bullet, , text] =
                     taskMatch
                 if ((text + rest).trim() === '') {
-                    return { empty: true, marker: '' }
+                    return { empty:true, marker:'' }
                 }
                 return {
-                    empty: false,
-                    marker: indent + bullet +
+                    empty:false,
+                    marker:indent + bullet +
                         ' [ ] ',
                 }
             }
@@ -608,12 +607,12 @@ const MarkdownArea = define('markdown-area')
                 const [, indent, num, sep, text] =
                     orderedMatch
                 if ((text + rest).trim() === '') {
-                    return { empty: true, marker: '' }
+                    return { empty:true, marker:'' }
                 }
                 const next = parseInt(num, 10) + 1
                 return {
-                    empty: false,
-                    marker: indent + next + sep +
+                    empty:false,
+                    marker:indent + next + sep +
                         ' ',
                 }
             }
@@ -625,11 +624,11 @@ const MarkdownArea = define('markdown-area')
                 const [, indent, bullet, text] =
                     ulMatch
                 if ((text + rest).trim() === '') {
-                    return { empty: true, marker: '' }
+                    return { empty:true, marker:'' }
                 }
                 return {
-                    empty: false,
-                    marker: indent + bullet + ' ',
+                    empty:false,
+                    marker:indent + bullet + ' ',
                 }
             }
 
@@ -642,13 +641,13 @@ const MarkdownArea = define('markdown-area')
             priorSel?:{ start:number; end:number },
         ):void {
             const prior = priorSel ?? {
-                start: newPos, end: newPos,
+                start:newPos, end:newPos,
             }
             lastHostText = newValue
             host.innerHTML = renderPreview(newValue)
             restoreCaret(host, {
-                start: newPos,
-                end: newPos,
+                start:newPos,
+                end:newPos,
             })
             syncFormValue()
             updateValidity()
@@ -657,13 +656,13 @@ const MarkdownArea = define('markdown-area')
             // edit, not the caret stored when that entry was created.
             history.updateCurrentSel(prior.start, prior.end)
             history.push({
-                value: newValue,
-                selStart: newPos,
-                selEnd: newPos,
+                value:newValue,
+                selStart:newPos,
+                selEnd:newPos,
             }, 'other')
             dispatching = true
             host.dispatchEvent(
-                new Event('input', { bubbles: true })
+                new Event('input', { bubbles:true })
             )
             dispatching = false
         }
@@ -693,9 +692,9 @@ const MarkdownArea = define('markdown-area')
                     val.slice(s, e) +
                     val.slice(e + ml)
                 return {
-                    value: newVal,
-                    selStart: s - ml,
-                    selEnd: e - ml,
+                    value:newVal,
+                    selStart:s - ml,
+                    selEnd:e - ml,
                 }
             }
 
@@ -706,15 +705,15 @@ const MarkdownArea = define('markdown-area')
                 val.slice(e)
             if (s === e) {
                 return {
-                    value: newVal,
-                    selStart: s + ml,
-                    selEnd: s + ml,
+                    value:newVal,
+                    selStart:s + ml,
+                    selEnd:s + ml,
                 }
             }
             return {
-                value: newVal,
-                selStart: s + ml,
-                selEnd: e + ml,
+                value:newVal,
+                selStart:s + ml,
+                selEnd:e + ml,
             }
         }
 
@@ -735,9 +734,9 @@ const MarkdownArea = define('markdown-area')
             const urlStart = s + selected.length + 3
             const urlEnd = urlStart + 3
             return {
-                value: newVal,
-                selStart: urlStart,
-                selEnd: urlEnd,
+                value:newVal,
+                selStart:urlStart,
+                selEnd:urlEnd,
             }
         }
 
@@ -760,8 +759,8 @@ const MarkdownArea = define('markdown-area')
             lastHostText = result.value
             applyPreview(host, result.value)
             restoreCaret(host, {
-                start: result.selStart,
-                end: result.selEnd,
+                start:result.selStart,
+                end:result.selEnd,
             })
             syncFormValue()
             updateValidity()
@@ -770,14 +769,14 @@ const MarkdownArea = define('markdown-area')
             // user had before formatting.
             history.updateCurrentSel(prior.start, prior.end)
             history.push({
-                value: result.value,
-                selStart: result.selStart,
-                selEnd: result.selEnd,
+                value:result.value,
+                selStart:result.selStart,
+                selEnd:result.selEnd,
             }, 'other')
 
             dispatching = true
             host.dispatchEvent(
-                new Event('input', { bubbles: true })
+                new Event('input', { bubbles:true })
             )
             dispatching = false
         }
@@ -973,7 +972,7 @@ const MarkdownArea = define('markdown-area')
                 e.preventDefault()
                 const submit = new Event(
                     'markdown-area:submit',
-                    { bubbles: true, cancelable: true }
+                    { bubbles:true, cancelable:true }
                 )
                 const allowed = host.dispatchEvent(submit)
                 if (allowed && internals.form) {
@@ -990,7 +989,7 @@ const MarkdownArea = define('markdown-area')
             const current = host.textContent ?? ''
             if (current !== valueAtFocus) {
                 host.dispatchEvent(
-                    new Event('change', { bubbles: true })
+                    new Event('change', { bubbles:true })
                 )
             }
         })
@@ -1035,8 +1034,8 @@ const MarkdownArea = define('markdown-area')
             }
         })
         observer.observe(host, {
-            attributes: true,
-            attributeFilter: [
+            attributes:true,
+            attributeFilter:[
                 'readonly',
                 'required',
                 'minlength',

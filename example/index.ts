@@ -40,16 +40,16 @@ async function loadJson ():Promise<void> {
 }
 
 useHighlighter(prism({
-    js: loadJs,
-    javascript: loadJs,
-    ts: loadTs,
-    typescript: loadTs,
-    css: loadCss,
-    html: loadHtml,
-    json: loadJson,
+    js:loadJs,
+    javascript:loadJs,
+    ts:loadTs,
+    typescript:loadTs,
+    css:loadCss,
+    html:loadHtml,
+    json:loadJson,
 }))
 
-type MarkdownAreaElement = HTMLElement & {
+type MarkdownAreaElement = HTMLElement&{
     value:string;
     defaultValue:string;
     selectionStart:number;
@@ -163,8 +163,8 @@ byId('select-reset').addEventListener('click', () => {
  * Server rendering. On a real server this call runs in Node.
  */
 const serverHtml = MarkdownArea.render({}, {
-    attrs: { name: 'body', required: '', 'aria-label': 'Server' },
-    children: 'Hello **world** & <friends>'
+    attrs:{ name:'body', required:'', 'aria-label':'Server' },
+    children:'Hello **world** & <friends>'
 })
 byId('server-html').textContent = serverHtml
 byId('server-slot').innerHTML = serverHtml

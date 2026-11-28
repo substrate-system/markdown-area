@@ -1,9 +1,31 @@
 {
   "name": "@substrate-system/markdown-area",
-  "private": true,
-  "type": "module",
   "version": "0.0.0",
+  "description": "textarea, but for markdown",
+  "type": "module",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./css": "./dist/index.css",
+    "./min/css": "./dist/index.min.css",
+    "./min/*": {
+      "import": "./dist/*.min.js",
+      "require": "./dist/*.min.cjs"
+    },
+    "./*": {
+      "import": "./dist/*.js",
+      "require": "./dist/*.cjs"
+    }
+  },
   "main": "dist/index.js",
+  "types": "./dist/index.d.ts",
+  "directories": {
+    "doc": "docs",
+    "example": "example",
+    "test": "test"
+  },
   "files": [
     "./dist/*"
   ],
@@ -29,33 +51,9 @@
     "postversion": "git push --follow-tags && npm publish",
     "prepublishOnly": "npm run build"
   },
-  "exports": {
-    ".": {
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
-    },
-    "./css": "./dist/index.css",
-    "./min/css": "./dist/index.min.css",
-    "./min/*": {
-      "import": "./dist/*.min.js",
-      "require": "./dist/*.min.cjs"
-    },
-    "./*": {
-      "import": "./dist/*.js",
-      "require": "./dist/*.cjs"
-    }
-  },
   "dependencies": {
     "marked": "^18.3.0",
     "microtags": "^0.1.5"
-  },
-  "peerDependencies": {
-    "prismjs": "^1.30.0"
-  },
-  "peerDependenciesMeta": {
-    "prismjs": {
-      "optional": true
-    }
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.6.0",
@@ -68,6 +66,7 @@
     "auto-changelog": "^2.4.0",
     "browserslist": "^4.28.1",
     "esbuild": "^0.28.2",
+    "eslint": "^10.16.0",
     "htm": "^3.1.1",
     "lightningcss": "^1.30.2",
     "lightningcss-cli": "^1.30.2",
@@ -82,13 +81,35 @@
     "typescript": "^6.0.2",
     "vite": "^8.3.8"
   },
-  "author": "nichoth <nichoth@nichoth.com> (https://nichoth.com)",
-  "license": "SEE LICENSE IN LICENSE",
+  "peerDependencies": {
+    "prismjs": "^1.30.0"
+  },
+  "peerDependenciesMeta": {
+    "prismjs": {
+      "optional": true
+    }
+  },
   "allowScripts": {
     "fsevents@2.3.3": true,
     "esbuild": true,
     "lightningcss-cli": true,
     "protobufjs": true,
     "@google/genai": true
-  }
+  },
+  "keywords": [
+    "markdown",
+    "web",
+    "component",
+    "input"
+  ],
+  "homepage": "https://github.com/substrate-system/markdown-area#readme",
+  "bugs": {
+    "url": "https://github.com/substrate-system/markdown-area/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/substrate-system/markdown-area.git"
+  },
+  "license": "SEE LICENSE IN LICENSE",
+  "author": "nichoth <nichoth@nichoth.com> (https://nichoth.com)"
 }

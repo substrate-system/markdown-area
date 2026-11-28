@@ -41,7 +41,7 @@ test('render returns markup with tag and empty content', t => {
 test('render with name attribute includes it in markup', t => {
     const html = MarkdownArea.render(
         {},
-        { attrs: { name: 'body' } }
+        { attrs:{ name:'body' } }
     )
 
     t.ok(
@@ -55,7 +55,7 @@ test('render with name attribute includes it in markup', t => {
 test('render with children produces correct text', t => {
     const html = MarkdownArea.render(
         {},
-        { children: 'hello **bold** world' },
+        { children:'hello **bold** world' },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -68,7 +68,7 @@ test('render with HTML-sensitive text escapes it', t => {
     const value = '<script>alert("xss")</script>'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     t.ok(
         !html.includes('<script>'),
@@ -85,7 +85,7 @@ test('render preserves newlines in value', t => {
     const value = 'line1\nline2\nline3'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -97,7 +97,7 @@ test('render preserves newlines in value', t => {
 test('render with leading newline in children', t => {
     const html = MarkdownArea.render(
         {},
-        { children: '\nhello' },
+        { children:'\nhello' },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -114,7 +114,7 @@ test('render with inline formatting tokens', t => {
     const value = '*em* `code` ~~del~~'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -137,7 +137,7 @@ test('render heading with markers', t => {
     const value = '# Hello **bold**'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -150,7 +150,7 @@ test('render blockquote preserves text', t => {
     const value = '> quoted *em*'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -163,7 +163,7 @@ test('render fenced code preserves text', t => {
     const value = '```js\nconst x = 1\n```'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -176,7 +176,7 @@ test('render list preserves text', t => {
     const value = '- item1\n- item2'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -189,7 +189,7 @@ test('render task list preserves text', t => {
     const value = '- [x] done\n- [ ] todo'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -203,7 +203,7 @@ test('render mixed blocks preserves text', t => {
         '# Title\n\n> quote\n\n- list\n\n---'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -218,7 +218,7 @@ test('render underline-bold preserves text', t => {
     const value = '__underline bold__'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -231,7 +231,7 @@ test('render link preserves text', t => {
     const value = '[text](http://example.com)'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -244,7 +244,7 @@ test('render autolink preserves text', t => {
     const value = 'http://example.com'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -257,7 +257,7 @@ test('render thematic break preserves text', t => {
     const value = '---'
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.ok(
@@ -288,7 +288,7 @@ test('render all token kinds together preserves text', t => {
 
     const html = MarkdownArea.render(
         {},
-        { children: value },
+        { children:value },
     )
     const text = decodeHtmlText(html)
     t.equal(
@@ -306,7 +306,7 @@ test('render needs no browser DOM', t => {
     )
     const html = MarkdownArea.render(
         {},
-        { children: '**works** in Node' },
+        { children:'**works** in Node' },
     )
     t.ok(html.length > 0, 'render succeeds without DOM')
 })
@@ -316,8 +316,8 @@ test('render needs no browser DOM', t => {
 test('documented server example emits the value as text', t => {
     const value = 'Hello **world** & <friends>'
     const html = MarkdownArea.render({}, {
-        attrs: { name: 'body', required: '' },
-        children: value,
+        attrs:{ name:'body', required:'' },
+        children:value,
     })
     const open = html.match(/^<markdown-area[^>]*>/)
     t.ok(open, 'starts with the host tag')
@@ -338,7 +338,7 @@ test('documented server example emits the value as text', t => {
 test('server render drops exactly one leading newline', t => {
     const html = MarkdownArea.render(
         {},
-        { children: '\n\n# Title' },
+        { children:'\n\n# Title' },
     )
     const inner = html
         .replace(/^<markdown-area[^>]*>/, '')
@@ -359,14 +359,14 @@ function innerOf (html:string):string {
 }
 
 function renderValue (value:string):string {
-    return innerOf(MarkdownArea.render({}, { children: value }))
+    return innerOf(MarkdownArea.render({}, { children:value }))
 }
 
 /**
  * A fake highlighter that wraps the code in an `x-hl` element (its own
  * tag, not library markup) and records every call.
  */
-function fakeHighlighter ():Highlighter & {
+function fakeHighlighter ():Highlighter&{
     calls:Array<{ code:string; lang:string }>
 } {
     const calls:Array<{ code:string; lang:string }> = []
@@ -416,7 +416,7 @@ test('the highlighter gets the lines between fences and the first word',
 
         t.deepEqual(
             fake.calls,
-            [{ code: 'line one\nline two', lang: 'js' }],
+            [{ code:'line one\nline two', lang:'js' }],
             'called once with the code lines and the language name'
         )
     })
@@ -430,7 +430,7 @@ test('an unclosed fence passes the text up to the end of the value', t => {
 
     t.deepEqual(
         fake.calls,
-        [{ code: 'foo\n\nbar', lang: 'js' }],
+        [{ code:'foo\n\nbar', lang:'js' }],
         'the code runs to the end of the value'
     )
     t.equal(
@@ -513,7 +513,7 @@ function codeElementCount (html:string):number {
 
 test('after load(), Prism highlights a js block and keeps the text',
     async t => {
-        const hl = prism({ js: loadJs })
+        const hl = prism({ js:loadJs })
         await hl.load('js')
         useHighlighter(hl)
         const html = renderValue(JS_VALUE)
@@ -533,7 +533,7 @@ test('after load(), Prism highlights a js block and keeps the text',
 test('Prism keeps a non-breaking space in a highlighted block',
     async t => {
         const value = '```js\nlet a = "x y" + 1\n```'
-        const hl = prism({ js: loadJs })
+        const hl = prism({ js:loadJs })
         await hl.load('js')
         useHighlighter(hl)
         const html = renderValue(value)
@@ -553,7 +553,7 @@ test('Prism keeps a non-breaking space in a highlighted block',
 test('without loading first, a js block renders plain', t => {
     let calls = 0
     const hl = prism({
-        js: () => {
+        js:() => {
             calls++
             return loadJs()
         },
@@ -570,7 +570,7 @@ test('without loading first, a js block renders plain', t => {
 test('a language not in the map renders plain and loads nothing', t => {
     let calls = 0
     const hl = prism({
-        js: () => {
+        js:() => {
             calls++
             return loadJs()
         },
@@ -590,7 +590,7 @@ test('two keys sharing a loader load once, and both highlight',
             calls++
             return loadJs()
         }
-        const hl = prism({ js: shared, javascript: shared })
+        const hl = prism({ js:shared, javascript:shared })
         await hl.load('js')
         useHighlighter(hl)
         const jsHtml = renderValue('```js\nconst a = 1\n```\n')
@@ -606,7 +606,7 @@ test('repeated highlight() before a load settles starts one load',
     async t => {
         let calls = 0
         const hl = prism({
-            js: () => {
+            js:() => {
                 calls++
                 return loadJs()
             },
@@ -624,7 +624,7 @@ test('a rejecting loader leaves blocks plain and is not retried',
     async t => {
         let calls = 0
         const hl = prism({
-            js: () => {
+            js:() => {
                 calls++
                 return Promise.reject(new Error('nope'))
             },
@@ -642,7 +642,7 @@ test('a rejecting loader leaves blocks plain and is not retried',
 
 test('a loader that does not register the grammar leaves it plain',
     async t => {
-        const hl = prism({ nolang: () => Promise.resolve() })
+        const hl = prism({ nolang:() => Promise.resolve() })
         await hl.load('nolang')
         useHighlighter(hl)
         const html = renderValue('```nolang\nconst a = 1\n```\n')
@@ -654,7 +654,7 @@ test('a loader that does not register the grammar leaves it plain',
 test('a subscriber is called once when a language becomes available',
     async t => {
         let notified = 0
-        const hl = prism({ js: loadJs })
+        const hl = prism({ js:loadJs })
         hl.subscribe(() => { notified++ })
         hl.highlight('a', 'js')
         await hl.load('js')

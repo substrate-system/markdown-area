@@ -9,16 +9,16 @@ test('crossesBoundary detects space inserted mid-string', t => {
     // prev.selStart=5 so detectCaretMove won't fire,
     // but crossesBoundary must catch the space.
     const history = new UndoHistory({
-        value: 'hell',
-        selStart: 4,
-        selEnd: 4,
+        value:'hell',
+        selStart:4,
+        selEnd:4,
     })
 
     // First typing push (starts the typing sequence)
     history.push({
-        value: 'helloworld',
-        selStart: 5,
-        selEnd: 5,
+        value:'helloworld',
+        selStart:5,
+        selEnd:5,
     }, 'typing')
 
     // Insert space at position 5 (mid-string).
@@ -26,9 +26,9 @@ test('crossesBoundary detects space inserted mid-string', t => {
     // crossesBoundary should detect the space but the bug
     // checks next.slice(10) = 'd' instead of ' '.
     history.push({
-        value: 'hello world',
-        selStart: 6,
-        selEnd: 6,
+        value:'hello world',
+        selStart:6,
+        selEnd:6,
     }, 'typing')
 
     const undone = history.undo()
@@ -42,24 +42,24 @@ test('crossesBoundary detects space inserted mid-string', t => {
 
 test('crossesBoundary detects newline inserted mid-string', t => {
     const history = new UndoHistory({
-        value: '',
-        selStart: 0,
-        selEnd: 0,
+        value:'',
+        selStart:0,
+        selEnd:0,
     })
 
     // First typing push
     history.push({
-        value: 'ab',
-        selStart: 1,
-        selEnd: 1,
+        value:'ab',
+        selStart:1,
+        selEnd:1,
     }, 'typing')
 
     // Insert newline at position 1 (mid-string).
     // Cursor was at 1, so detectCaretMove returns false.
     history.push({
-        value: 'a\nb',
-        selStart: 2,
-        selEnd: 2,
+        value:'a\nb',
+        selStart:2,
+        selEnd:2,
     }, 'typing')
 
     const undone = history.undo()

@@ -22,7 +22,7 @@ GLOBAL_TEST_RUNNER.onFinish(({ fail }) => {
     window.testsFinished = true
 })
 
-type MdArea = HTMLElement & {
+type MdArea = HTMLElement&{
     value:string;
     defaultValue:string;
     selectionStart:number;
@@ -536,8 +536,8 @@ test('Tab does not insert text into the editor', async t => {
     document.execCommand('insertText', false, 'before')
 
     el.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Tab',
-        bubbles: true,
+        key:'Tab',
+        bubbles:true,
     }))
 
     t.equal(
@@ -697,7 +697,7 @@ test('composition flags prevent re-style during compose',
 
         el.dispatchEvent(
             new CompositionEvent('compositionstart', {
-                bubbles: true,
+                bubbles:true,
             })
         )
 
@@ -713,7 +713,7 @@ test('composition flags prevent re-style during compose',
 
         el.dispatchEvent(
             new CompositionEvent('compositionend', {
-                bubbles: true,
+                bubbles:true,
             })
         )
 
@@ -838,7 +838,7 @@ test('named host contributes value to FormData', async t => {
         '</form>'
     )
 
-    const el = await waitFor('#fd-host') as MdArea
+    await waitFor('#fd-host')
     const form = document.getElementById('fd-form') as
         HTMLFormElement
     const fd = new FormData(form)
@@ -860,7 +860,7 @@ test('unnamed host contributes no FormData entry', async t => {
         '</form>'
     )
 
-    const el = await waitFor('#fd-unnamed') as MdArea
+    await waitFor('#fd-unnamed')
     const form = document.getElementById('fd-unnamed-form') as
         HTMLFormElement
     const fd = new FormData(form)
@@ -960,7 +960,7 @@ test('disabled host excluded from FormData', async t => {
         '</form>'
     )
 
-    const el = await waitFor('#dis-fd') as MdArea
+    await waitFor('#dis-fd')
     const form = document.getElementById('dis-fd-form') as
         HTMLFormElement
     const fd = new FormData(form)
@@ -1085,7 +1085,7 @@ test('readonly host contributes to FormData', async t => {
         '</form>'
     )
 
-    const el = await waitFor('#ro-fd') as MdArea
+    await waitFor('#ro-fd')
     const form = document.getElementById('ro-form') as
         HTMLFormElement
     const fd = new FormData(form)
@@ -1467,10 +1467,10 @@ test('Ctrl+Enter emits cancelable markdown-area:submit',
         document.execCommand('insertText', false, 'text')
 
         el.dispatchEvent(new KeyboardEvent('keydown', {
-            key: 'Enter',
-            ctrlKey: true,
-            bubbles: true,
-            cancelable: true,
+            key:'Enter',
+            ctrlKey:true,
+            bubbles:true,
+            cancelable:true,
         }))
 
         t.equal(
@@ -1517,10 +1517,10 @@ test('canceling submit prevents requestSubmit', async t => {
 
     el.focus()
     el.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Enter',
-        ctrlKey: true,
-        bubbles: true,
-        cancelable: true,
+        key:'Enter',
+        ctrlKey:true,
+        bubbles:true,
+        cancelable:true,
     }))
 
     await new Promise(r => setTimeout(r, 50))
@@ -1553,10 +1553,10 @@ test('uncanceled submit calls requestSubmit', async t => {
 
     el.focus()
     el.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Enter',
-        ctrlKey: true,
-        bubbles: true,
-        cancelable: true,
+        key:'Enter',
+        ctrlKey:true,
+        bubbles:true,
+        cancelable:true,
     }))
 
     await new Promise(r => setTimeout(r, 50))
@@ -1586,10 +1586,10 @@ test('submit without form does not throw', async t => {
     let threw = false
     try {
         el.dispatchEvent(new KeyboardEvent('keydown', {
-            key: 'Enter',
-            ctrlKey: true,
-            bubbles: true,
-            cancelable: true,
+            key:'Enter',
+            ctrlKey:true,
+            bubbles:true,
+            cancelable:true,
         }))
     } catch {
         threw = true
@@ -1619,10 +1619,10 @@ test('disabled host does not emit submit', async t => {
     )
 
     el.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Enter',
-        ctrlKey: true,
-        bubbles: true,
-        cancelable: true,
+        key:'Enter',
+        ctrlKey:true,
+        bubbles:true,
+        cancelable:true,
     }))
 
     t.equal(
@@ -1648,10 +1648,10 @@ test('readonly host does not emit submit', async t => {
     )
 
     el.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Enter',
-        ctrlKey: true,
-        bubbles: true,
-        cancelable: true,
+        key:'Enter',
+        ctrlKey:true,
+        bubbles:true,
+        cancelable:true,
     }))
 
     t.equal(
@@ -1678,10 +1678,10 @@ test('Meta+Enter also triggers submit', async t => {
 
     el.focus()
     el.dispatchEvent(new KeyboardEvent('keydown', {
-        key: 'Enter',
-        metaKey: true,
-        bubbles: true,
-        cancelable: true,
+        key:'Enter',
+        metaKey:true,
+        bubbles:true,
+        cancelable:true,
     }))
 
     t.equal(
@@ -1873,7 +1873,7 @@ test('server-rendered host gains form behavior', async t => {
 
 // -- Ticket 08: Constraint validation and input limits --
 
-type MdAreaValidity = MdArea & {
+type MdAreaValidity = MdArea&{
     validity:ValidityState;
     checkValidity():boolean;
     reportValidity():boolean;
@@ -2388,32 +2388,32 @@ function isMac ():boolean {
 
 function undoKey ():KeyboardEvent {
     return new KeyboardEvent('keydown', {
-        key: 'z',
-        ctrlKey: !isMac(),
-        metaKey: isMac(),
-        bubbles: true,
-        cancelable: true,
+        key:'z',
+        ctrlKey:!isMac(),
+        metaKey:isMac(),
+        bubbles:true,
+        cancelable:true,
     })
 }
 
 function redoKeyShift ():KeyboardEvent {
     return new KeyboardEvent('keydown', {
-        key: 'z',
-        shiftKey: true,
-        ctrlKey: !isMac(),
-        metaKey: isMac(),
-        bubbles: true,
-        cancelable: true,
+        key:'z',
+        shiftKey:true,
+        ctrlKey:!isMac(),
+        metaKey:isMac(),
+        bubbles:true,
+        cancelable:true,
     })
 }
 
 function redoKeyY ():KeyboardEvent {
     return new KeyboardEvent('keydown', {
-        key: 'y',
-        ctrlKey: !isMac(),
-        metaKey: isMac(),
-        bubbles: true,
-        cancelable: true,
+        key:'y',
+        ctrlKey:!isMac(),
+        metaKey:isMac(),
+        bubbles:true,
+        cancelable:true,
     })
 }
 
@@ -2508,9 +2508,9 @@ test('historyUndo/historyRedo beforeinput uses same history',
         el.addEventListener('input', e => inputEvents.push(e))
 
         el.dispatchEvent(new InputEvent('beforeinput', {
-            inputType: 'historyUndo',
-            bubbles: true,
-            cancelable: true,
+            inputType:'historyUndo',
+            bubbles:true,
+            cancelable:true,
         }))
 
         t.equal(
@@ -2525,9 +2525,9 @@ test('historyUndo/historyRedo beforeinput uses same history',
         )
 
         el.dispatchEvent(new InputEvent('beforeinput', {
-            inputType: 'historyRedo',
-            bubbles: true,
-            cancelable: true,
+            inputType:'historyRedo',
+            bubbles:true,
+            cancelable:true,
         }))
 
         t.equal(
@@ -3116,9 +3116,9 @@ test('redo emits exactly one host-targeted input event',
 
 function enterKey ():KeyboardEvent {
     return new KeyboardEvent('keydown', {
-        key: 'Enter',
-        bubbles: true,
-        cancelable: true,
+        key:'Enter',
+        bubbles:true,
+        cancelable:true,
     })
 }
 
@@ -3580,7 +3580,7 @@ test('list continuation with active selection replaces it',
         if (textNode) {
             const range = document.createRange()
             const text = textNode as Text
-            const fullLen = el.textContent!.length
+            // const fullLen = el.textContent!.length
             range.setStart(
                 text, text.length - 6
             )
@@ -4440,10 +4440,10 @@ function formatKey (
 ):KeyboardEvent {
     return new KeyboardEvent('keydown', {
         key,
-        ctrlKey: !isMac(),
-        metaKey: isMac(),
-        bubbles: true,
-        cancelable: true,
+        ctrlKey:!isMac(),
+        metaKey:isMac(),
+        bubbles:true,
+        cancelable:true,
     })
 }
 
@@ -4920,7 +4920,7 @@ test('label activation focuses the host', async t => {
         'label[for="label-act-host"]'
     )!
     label.dispatchEvent(
-        new MouseEvent('click', { bubbles: true })
+        new MouseEvent('click', { bubbles:true })
     )
     await new Promise(r => setTimeout(r, 50))
 
@@ -5037,7 +5037,7 @@ test('placeholder does not appear in FormData', async t => {
         '</form>'
     )
 
-    const el = await waitFor('#ph-fd') as MdArea
+    await waitFor('#ph-fd')
     const form = document.getElementById('ph-form') as
         HTMLFormElement
     const fd = new FormData(form)
@@ -5403,10 +5403,10 @@ test('Enter during IME composition is left to the browser',
         el.setSelectionRange(3, 3)
 
         const ev = new KeyboardEvent('keydown', {
-            key: 'Enter',
-            isComposing: true,
-            bubbles: true,
-            cancelable: true,
+            key:'Enter',
+            isComposing:true,
+            bubbles:true,
+            cancelable:true,
         })
         el.dispatchEvent(ev)
         t.equal(ev.defaultPrevented, false, 'Enter not prevented')
@@ -5417,11 +5417,11 @@ test('Enter during IME composition is left to the browser',
             submitted++
         })
         const modEv = new KeyboardEvent('keydown', {
-            key: 'Enter',
-            ctrlKey: true,
-            isComposing: true,
-            bubbles: true,
-            cancelable: true,
+            key:'Enter',
+            ctrlKey:true,
+            isComposing:true,
+            bubbles:true,
+            cancelable:true,
         })
         el.dispatchEvent(modEv)
         t.equal(submitted, 0, 'no submit event during composition')
@@ -5534,7 +5534,7 @@ test('Enter falls back to a bare newline at maxlength',
  * Apply the element's real stylesheet for the duration of one test.
  * The runner bundles JS only, so CSS is imported as text.
  */
-function useStylesheet ():()=>void {
+function useStylesheet ():() => void {
     const style = document.createElement('style')
     style.textContent = stylesheet as unknown as string
     document.head.appendChild(style)
@@ -5542,7 +5542,7 @@ function useStylesheet ():()=>void {
 }
 
 function lines (n:number):string {
-    return Array.from({ length: n }, (_, i) => `line ${i}`).join('\n')
+    return Array.from({ length:n }, (_, i) => `line ${i}`).join('\n')
 }
 
 test('host grows to the author max-height, scrolls, and shrinks',
@@ -5919,7 +5919,7 @@ test('author styles do not change server-rendered text',
 
         const html = MarkdownArea.render(
             {},
-            { children: value },
+            { children:value },
         )
         const style = document.createElement('style')
         style.id = 'ssr-styles'
@@ -6220,7 +6220,7 @@ test('fallback markup submits under its name without JS',
             '</form>'
         )
         const loaded = new Promise(resolve => {
-            frame.addEventListener('load', resolve, { once: true })
+            frame.addEventListener('load', resolve, { once:true })
         })
         document.body.appendChild(frame)
         await loaded
@@ -6284,8 +6284,8 @@ test('documented server example hydrates into a form control',
     async t => {
         const value = 'Hello **world** & <friends>'
         const html = MarkdownArea.render({}, {
-            attrs: { name: 'body', required: '' },
-            children: value,
+            attrs:{ name:'body', required:'' },
+            children:value,
         })
         document.body.insertAdjacentHTML(
             'beforeend',
@@ -6320,7 +6320,7 @@ test('documented server example hydrates into a form control',
         el.focus()
         document.execCommand('selectAll')
         document.execCommand('delete')
-        const control = el as MdArea & { checkValidity():boolean }
+        const control = el as MdArea&{ checkValidity():boolean }
         t.equal(
             control.checkValidity(),
             false,
@@ -6354,15 +6354,15 @@ function gatedJsLoader ():{
     })
     let calls = 0
     return {
-        loader: async () => {
+        loader:async () => {
             calls++
             await gate
             await import('prismjs/components/prism-clike.js')
             await import('prismjs/components/prism-javascript.js')
         },
-        release: () => open(),
-        fail: () => reject(new Error('no grammar')),
-        calls: () => calls,
+        release:() => open(),
+        fail:() => reject(new Error('no grammar')),
+        calls:() => calls,
     }
 }
 
@@ -6379,7 +6379,7 @@ function nextFrame ():Promise<void> {
 
 test('a js block re-colors when its grammar arrives', async t => {
     const gate = gatedJsLoader()
-    const hl = prism({ js: gate.loader })
+    const hl = prism({ js:gate.loader })
     useHighlighter(hl)
 
     document.body.insertAdjacentHTML(
@@ -6406,7 +6406,7 @@ test('a js block re-colors when its grammar arrives', async t => {
 test('value and textContent stay exact while a grammar arrives',
     async t => {
         const gate = gatedJsLoader()
-        const hl = prism({ js: gate.loader })
+        const hl = prism({ js:gate.loader })
         useHighlighter(hl)
 
         document.body.insertAdjacentHTML(
@@ -6435,7 +6435,7 @@ test('value and textContent stay exact while a grammar arrives',
 test('a grammar arriving keeps the selection in a focused area',
     async t => {
         const gate = gatedJsLoader()
-        const hl = prism({ js: gate.loader })
+        const hl = prism({ js:gate.loader })
         useHighlighter(hl)
 
         document.body.insertAdjacentHTML(
@@ -6465,7 +6465,7 @@ test('a grammar arriving keeps the selection in a focused area',
 test('a grammar arriving fires no input and adds no undo step',
     async t => {
         const gate = gatedJsLoader()
-        const hl = prism({ js: gate.loader })
+        const hl = prism({ js:gate.loader })
         useHighlighter(hl)
 
         document.body.insertAdjacentHTML(
@@ -6508,7 +6508,7 @@ test('unlisted and failed languages stay plain and throw nothing',
         window.addEventListener('unhandledrejection', onError)
 
         const gate = gatedJsLoader()
-        const hl = prism({ js: gate.loader })
+        const hl = prism({ js:gate.loader })
         useHighlighter(hl)
 
         const python = '```python\nx = 1 < 2\n```\n'
@@ -6545,7 +6545,7 @@ test('unlisted and failed languages stay plain and throw nothing',
 test('typing in a highlighted block keeps it highlighted',
     async t => {
         const gate = gatedJsLoader()
-        const hl = prism({ js: gate.loader })
+        const hl = prism({ js:gate.loader })
         gate.release()
         await hl.load('js')
         useHighlighter(hl)
@@ -6599,7 +6599,7 @@ test('typing in a highlighted block keeps it highlighted',
 test('a grammar arriving during IME composition waits for its end',
     async t => {
         const gate = gatedJsLoader()
-        const hl = prism({ js: gate.loader })
+        const hl = prism({ js:gate.loader })
         useHighlighter(hl)
 
         document.body.insertAdjacentHTML(
@@ -6613,7 +6613,7 @@ test('a grammar arriving during IME composition waits for its end',
         el.setSelectionRange(HL_VALUE.length, HL_VALUE.length)
 
         el.dispatchEvent(
-            new CompositionEvent('compositionstart', { bubbles: true })
+            new CompositionEvent('compositionstart', { bubbles:true })
         )
         gate.release()
         await hl.load('js')
@@ -6621,7 +6621,7 @@ test('a grammar arriving during IME composition waits for its end',
         t.equal(codeElements(el), 0, 'no re-style during composition')
 
         el.dispatchEvent(
-            new CompositionEvent('compositionend', { bubbles: true })
+            new CompositionEvent('compositionend', { bubbles:true })
         )
         await nextFrame()
         t.ok(codeElements(el) > 0, 're-styled after composition ends')
@@ -6641,7 +6641,7 @@ test('a grammar arriving during IME composition waits for its end',
 test('a removed area is not re-styled when a grammar arrives',
     async t => {
         const gate = gatedJsLoader()
-        const hl = prism({ js: gate.loader })
+        const hl = prism({ js:gate.loader })
         useHighlighter(hl)
 
         document.body.insertAdjacentHTML(
@@ -6668,7 +6668,7 @@ test('areas follow the installed highlighter only', async t => {
         const listeners = new Set<() => void>()
         live.push(listeners)
         return {
-            highlight: () => null,
+            highlight:() => null,
             subscribe (listener) {
                 listeners.add(listener)
                 return () => { listeners.delete(listener) }

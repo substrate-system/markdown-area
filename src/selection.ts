@@ -11,9 +11,9 @@ export function saveCaret (host:HTMLElement):CaretState|null {
     if (!host.contains(range.startContainer)) return null
 
     return {
-        start: charOffset(host, range.startContainer,
+        start:charOffset(host, range.startContainer,
             range.startOffset),
-        end: charOffset(host, range.endContainer,
+        end:charOffset(host, range.endContainer,
             range.endOffset),
     }
 }
@@ -73,11 +73,11 @@ function findPosition (
         const len = textNode.length
         if (count + len >= targetOffset) {
             return {
-                node: textNode,
-                offset: targetOffset - count,
+                node:textNode,
+                offset:targetOffset - count,
             }
         }
         count += len
     }
-    return { node: root, offset: root.childNodes.length }
+    return { node:root, offset:root.childNodes.length }
 }

@@ -9,7 +9,7 @@
 [![license](https://img.shields.io/badge/license-Big_Time-blue?style=flat-square)](LICENSE)
 
 
-Web component Markdown input, `markdown-area`. Like the `textarea` HTML
+Web component for Markdown input, `markdown-area`. Like the `textarea` HTML
 element, but redesigned for Markdown as input.
 
 As you type, the value is shown as a live preview: headings are

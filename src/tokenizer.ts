@@ -40,7 +40,7 @@ function normalize (value:string):string {
 
 export function tokenize (_value:string):Token[] {
     const value = normalize(_value)
-    const _tokens = Lexer.lex(value, { gfm: true })
+    const _tokens = Lexer.lex(value, { gfm:true })
     const result:Token[] = []
 
     processBlocks(_tokens, 0, result, value)
@@ -67,9 +67,9 @@ function processBlocks (
             processHeading(block, blockStart, result, value)
         } else if (block.type === 'hr') {
             result.push({
-                kind: 'thematic-break',
-                markers: [{ start: blockStart, end: blockEnd }],
-                text: { start: blockStart, end: blockStart },
+                kind:'thematic-break',
+                markers:[{ start:blockStart, end:blockEnd }],
+                text:{ start:blockStart, end:blockStart },
             })
         } else if (block.type === 'code') {
             processCode(block, blockStart, result, value)
@@ -120,10 +120,10 @@ function processHeading (
     }
 
     result.push({
-        kind: 'heading',
+        kind:'heading',
         depth,
-        markers: [{ start: blockStart, end: prefixEnd }],
-        text: { start: prefixEnd, end: blockEnd },
+        markers:[{ start:blockStart, end:prefixEnd }],
+        text:{ start:prefixEnd, end:blockEnd },
         children,
     })
 }
@@ -150,7 +150,7 @@ function processCode (
     const blockEnd = blockStart + raw.length
 
     const markers:Range[] = [
-        { start: blockStart, end: openEnd },
+        { start:blockStart, end:openEnd },
     ]
 
     const isCloseFence = lastNonEmpty.trim().length > 0 &&
@@ -160,7 +160,7 @@ function processCode (
         const closeIdx = raw.lastIndexOf(lastNonEmpty)
         const closeStart = blockStart + closeIdx
         const closeEnd = closeStart + lastNonEmpty.length
-        markers.push({ start: closeStart, end: closeEnd })
+        markers.push({ start:closeStart, end:closeEnd })
     }
 
     const textStart = openEnd + 1
@@ -172,10 +172,10 @@ function processCode (
         textStart
 
     result.push({
-        kind: 'fenced-code',
+        kind:'fenced-code',
         markers,
-        text: { start: textStart, end: textEnd },
-        lang: block.lang || undefined,
+        text:{ start:textStart, end:textEnd },
+        lang:block.lang || undefined,
     })
 }
 
@@ -204,8 +204,8 @@ function buildLineMap (
         const strippedLine = strippedLines[i]
         const prefixLen = origLine.length - strippedLine.length
         map.push({
-            strippedStart: strippedOffset,
-            originalContentStart: origOffset + prefixLen,
+            strippedStart:strippedOffset,
+            originalContentStart:origOffset + prefixLen,
         })
         origOffset += origLine.length + 1
         strippedOffset += strippedLine.length + 1
@@ -241,7 +241,7 @@ function processContainerInline (
         originalContentStart:number;
     }>,
     result:Token[],
-    value:string,
+    _value:string,
 ):void {
     let strippedOffset = 0
 
@@ -258,20 +258,20 @@ function processContainerInline (
         switch (tk.type) {
             case 'em': {
                 result.push({
-                    kind: 'emphasis',
-                    markers: [
+                    kind:'emphasis',
+                    markers:[
                         {
-                            start: origStart,
-                            end: origStart + 1,
+                            start:origStart,
+                            end:origStart + 1,
                         },
                         {
-                            start: origEnd - 1,
-                            end: origEnd,
+                            start:origEnd - 1,
+                            end:origEnd,
                         },
                     ],
-                    text: {
-                        start: origStart + 1,
-                        end: origEnd - 1,
+                    text:{
+                        start:origStart + 1,
+                        end:origEnd - 1,
                     },
                 })
                 break
@@ -285,19 +285,19 @@ function processContainerInline (
                     'strong'
                 result.push({
                     kind,
-                    markers: [
+                    markers:[
                         {
-                            start: origStart,
-                            end: origStart + 2,
+                            start:origStart,
+                            end:origStart + 2,
                         },
                         {
-                            start: origEnd - 2,
-                            end: origEnd,
+                            start:origEnd - 2,
+                            end:origEnd,
                         },
                     ],
-                    text: {
-                        start: origStart + 2,
-                        end: origEnd - 2,
+                    text:{
+                        start:origStart + 2,
+                        end:origEnd - 2,
                     },
                 })
                 break
@@ -305,20 +305,20 @@ function processContainerInline (
 
             case 'del': {
                 result.push({
-                    kind: 'strikethrough',
-                    markers: [
+                    kind:'strikethrough',
+                    markers:[
                         {
-                            start: origStart,
-                            end: origStart + 2,
+                            start:origStart,
+                            end:origStart + 2,
                         },
                         {
-                            start: origEnd - 2,
-                            end: origEnd,
+                            start:origEnd - 2,
+                            end:origEnd,
                         },
                     ],
-                    text: {
-                        start: origStart + 2,
-                        end: origEnd - 2,
+                    text:{
+                        start:origStart + 2,
+                        end:origEnd - 2,
                     },
                 })
                 break
@@ -330,20 +330,20 @@ function processContainerInline (
                         tk.raw.indexOf(tk.text ?? '') :
                         1
                 result.push({
-                    kind: 'inline-code',
-                    markers: [
+                    kind:'inline-code',
+                    markers:[
                         {
-                            start: origStart,
-                            end: origStart + backtickLen,
+                            start:origStart,
+                            end:origStart + backtickLen,
                         },
                         {
-                            start: origEnd - backtickLen,
-                            end: origEnd,
+                            start:origEnd - backtickLen,
+                            end:origEnd,
                         },
                     ],
-                    text: {
-                        start: origStart + backtickLen,
-                        end: origEnd - backtickLen,
+                    text:{
+                        start:origStart + backtickLen,
+                        end:origEnd - backtickLen,
                     },
                 })
                 break
@@ -356,22 +356,22 @@ function processContainerInline (
                     raw.endsWith('>')
                 ) {
                     result.push({
-                        kind: 'autolink',
-                        markers: [
+                        kind:'autolink',
+                        markers:[
                             {
-                                start: origStart,
-                                end: origStart + 1,
+                                start:origStart,
+                                end:origStart + 1,
                             },
                             {
-                                start: origEnd - 1,
-                                end: origEnd,
+                                start:origEnd - 1,
+                                end:origEnd,
                             },
                         ],
-                        text: {
-                            start: origStart + 1,
-                            end: origEnd - 1,
+                        text:{
+                            start:origStart + 1,
+                            end:origEnd - 1,
                         },
-                        url: tk.href,
+                        url:tk.href,
                     })
                 } else if (raw.startsWith('[')) {
                     const bracketClose = raw.indexOf('](')
@@ -379,36 +379,36 @@ function processContainerInline (
                         origStart + bracketClose
                     const urlStart = textEnd + 2
                     result.push({
-                        kind: 'link',
-                        markers: [
+                        kind:'link',
+                        markers:[
                             {
-                                start: origStart,
-                                end: origStart + 1,
+                                start:origStart,
+                                end:origStart + 1,
                             },
                             {
-                                start: textEnd,
-                                end: urlStart,
+                                start:textEnd,
+                                end:urlStart,
                             },
                             {
-                                start: origEnd - 1,
-                                end: origEnd,
+                                start:origEnd - 1,
+                                end:origEnd,
                             },
                         ],
-                        text: {
-                            start: origStart + 1,
-                            end: textEnd,
+                        text:{
+                            start:origStart + 1,
+                            end:textEnd,
                         },
-                        url: tk.href,
+                        url:tk.href,
                     })
                 } else {
                     result.push({
-                        kind: 'autolink',
-                        markers: [],
-                        text: {
-                            start: origStart,
-                            end: origEnd,
+                        kind:'autolink',
+                        markers:[],
+                        text:{
+                            start:origStart,
+                            end:origEnd,
                         },
-                        url: tk.href,
+                        url:tk.href,
                     })
                 }
                 break
@@ -444,8 +444,8 @@ function processBlockquote (
         const match = line.match(/^(>\s?)/)
         if (match) {
             markers.push({
-                start: origOffset,
-                end: origOffset + match[1].length,
+                start:origOffset,
+                end:origOffset + match[1].length,
             })
         }
         origOffset += line.length + 1
@@ -495,9 +495,9 @@ function processBlockquote (
     }
 
     result.push({
-        kind: 'blockquote',
+        kind:'blockquote',
         markers,
-        text: { start: blockStart, end: blockEnd },
+        text:{ start:blockStart, end:blockEnd },
         children,
     })
 }
@@ -550,7 +550,7 @@ function processListItem (
         2
 
     const markers:Range[] = [
-        { start: itemStart, end: itemStart + markerLen },
+        { start:itemStart, end:itemStart + markerLen },
     ]
 
     const isTask = item.task === true
@@ -576,8 +576,8 @@ function processListItem (
                     const origCbEnd = origCbStart +
                         checkboxRaw.length
                     markers.push({
-                        start: origCbStart,
-                        end: origCbEnd,
+                        start:origCbStart,
+                        end:origCbEnd,
                     })
                 }
             } else if (child.type === 'list') {
@@ -624,7 +624,7 @@ function processListItem (
     const token:Token = {
         kind,
         markers,
-        text: { start: itemStart, end: itemEnd },
+        text:{ start:itemStart, end:itemEnd },
         ordered,
         children,
     }
@@ -660,14 +660,14 @@ function processInline (
         switch (tk.type) {
             case 'em': {
                 result.push({
-                    kind: 'emphasis',
-                    markers: [
-                        { start, end: start + 1 },
-                        { start: end - 1, end },
+                    kind:'emphasis',
+                    markers:[
+                        { start, end:start + 1 },
+                        { start:end - 1, end },
                     ],
-                    text: {
-                        start: start + 1,
-                        end: end - 1,
+                    text:{
+                        start:start + 1,
+                        end:end - 1,
                     },
                 })
                 break
@@ -680,13 +680,13 @@ function processInline (
                     'strong'
                 result.push({
                     kind,
-                    markers: [
-                        { start, end: start + 2 },
-                        { start: end - 2, end },
+                    markers:[
+                        { start, end:start + 2 },
+                        { start:end - 2, end },
                     ],
-                    text: {
-                        start: start + 2,
-                        end: end - 2,
+                    text:{
+                        start:start + 2,
+                        end:end - 2,
                     },
                 })
                 break
@@ -694,14 +694,14 @@ function processInline (
 
             case 'del': {
                 result.push({
-                    kind: 'strikethrough',
-                    markers: [
-                        { start, end: start + 2 },
-                        { start: end - 2, end },
+                    kind:'strikethrough',
+                    markers:[
+                        { start, end:start + 2 },
+                        { start:end - 2, end },
                     ],
-                    text: {
-                        start: start + 2,
-                        end: end - 2,
+                    text:{
+                        start:start + 2,
+                        end:end - 2,
                     },
                 })
                 break
@@ -715,14 +715,14 @@ function processInline (
                 const openEnd = start + backtickLen
                 const closeStart = end - backtickLen
                 result.push({
-                    kind: 'inline-code',
-                    markers: [
-                        { start, end: openEnd },
-                        { start: closeStart, end },
+                    kind:'inline-code',
+                    markers:[
+                        { start, end:openEnd },
+                        { start:closeStart, end },
                     ],
-                    text: {
-                        start: openEnd,
-                        end: closeStart,
+                    text:{
+                        start:openEnd,
+                        end:closeStart,
                     },
                 })
                 break
@@ -732,16 +732,16 @@ function processInline (
                 const raw = tk.raw
                 if (raw.startsWith('<') && raw.endsWith('>')) {
                     result.push({
-                        kind: 'autolink',
-                        markers: [
-                            { start, end: start + 1 },
-                            { start: end - 1, end },
+                        kind:'autolink',
+                        markers:[
+                            { start, end:start + 1 },
+                            { start:end - 1, end },
                         ],
-                        text: {
-                            start: start + 1,
-                            end: end - 1,
+                        text:{
+                            start:start + 1,
+                            end:end - 1,
                         },
-                        url: tk.href,
+                        url:tk.href,
                     })
                 } else if (raw.startsWith('[')) {
                     const bracketClose =
@@ -750,27 +750,27 @@ function processInline (
                         start + bracketClose
                     const urlStart = textEnd + 2
                     result.push({
-                        kind: 'link',
-                        markers: [
-                            { start, end: start + 1 },
+                        kind:'link',
+                        markers:[
+                            { start, end:start + 1 },
                             {
-                                start: textEnd,
-                                end: urlStart,
+                                start:textEnd,
+                                end:urlStart,
                             },
-                            { start: end - 1, end },
+                            { start:end - 1, end },
                         ],
-                        text: {
-                            start: start + 1,
-                            end: textEnd,
+                        text:{
+                            start:start + 1,
+                            end:textEnd,
                         },
-                        url: tk.href,
+                        url:tk.href,
                     })
                 } else {
                     result.push({
-                        kind: 'autolink',
-                        markers: [],
-                        text: { start, end },
-                        url: tk.href,
+                        kind:'autolink',
+                        markers:[],
+                        text:{ start, end },
+                        url:tk.href,
                     })
                 }
                 break

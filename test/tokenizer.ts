@@ -164,15 +164,15 @@ function normalize (v:string):string {
 function tokenSpan (tk:Token):Range {
     const allRanges = [...tk.markers, tk.text]
     return {
-        start: Math.min(...allRanges.map(r => r.start)),
-        end: Math.max(...allRanges.map(r => r.end)),
+        start:Math.min(...allRanges.map(r => r.start)),
+        end:Math.max(...allRanges.map(r => r.end)),
     }
 }
 
 function checkInvariants (
     value:string,
     label:string,
-    t:{ ok:(v:boolean, msg:string)=>void },
+    t:{ ok:(v:boolean, msg:string) => void },
 ):void {
     const nv = normalize(value)
     const tokens = tokenize(value)
@@ -214,7 +214,7 @@ function checkInvariants (
         t.ok(
             prevSpan.end <= currSpan.start,
             `${label}: tokens ${i - 1} and ${i} ` +
-            `do not overlap`
+            'do not overlap'
         )
     }
 
@@ -241,7 +241,7 @@ function checkInvariants (
                 childSpan.start >= parentSpan.start &&
                 childSpan.end <= parentSpan.end,
                 `${label}[${i}].child[${j}]: ` +
-                `within parent span`
+                'within parent span'
             )
         }
         for (let j = 1; j < tk.children.length; j++) {
@@ -604,11 +604,11 @@ test('multi-line list item with continuation', t => {
     ) as Token
     t.ok(item, 'found list-item')
     const span = {
-        start: Math.min(
+        start:Math.min(
             ...item.markers.map(m => m.start),
             item.text.start,
         ),
-        end: Math.max(
+        end:Math.max(
             ...item.markers.map(m => m.end),
             item.text.end,
         ),
