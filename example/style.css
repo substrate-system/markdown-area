@@ -5,6 +5,7 @@ body {
     font-family: system-ui, sans-serif;
     line-height: 1.5;
     color: var(--gray-900);
+    margin-bottom: 20vh;
 }
 
 main {
@@ -23,7 +24,7 @@ section {
 
     & pre {
         margin: 0;
-        padding: 0.5rem;
+        padding: 1rem;
         overflow-x: auto;
         white-space: pre-wrap;
         background: var(--gray-100);
@@ -64,6 +65,17 @@ textarea {
 
 markdown-area:user-invalid {
     border-color: var(--error);
+}
+
+/* Fenced code is one tinted block, not a background per line */
+markdown-area .md-fenced-code {
+    display: block;
+    padding: 0.5rem 1rem;
+    background: var(--gray-tint);
+
+    & .token {
+        background: transparent;
+    }
 }
 
 /* The styling example from the README */

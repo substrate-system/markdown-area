@@ -1,14 +1,53 @@
 import '../src/index.css'
 import './_vars.css'
 import './style.css'
+import 'prismjs/themes/prism.css'
 import 'microtags/render-support'
-import { MarkdownArea } from '../src/index.js'
+import { MarkdownArea, useHighlighter } from '../src/index.js'
+import { prism } from '../src/prism.js'
 
 if (import.meta.env.DEV || import.meta.env.MODE !== 'production') {
     localStorage.setItem('DEBUG', 'markdown-area')
 } else {
     localStorage.removeItem('DEBUG')
 }
+
+/**
+ * Code highlighting. Each loader imports a Prism grammar and the
+ * grammars it depends on, in order. Names that share a loader share one
+ * download.
+ */
+async function loadJs ():Promise<void> {
+    await import('prismjs/components/prism-clike.js')
+    await import('prismjs/components/prism-javascript.js')
+}
+
+async function loadTs ():Promise<void> {
+    await loadJs()
+    await import('prismjs/components/prism-typescript.js')
+}
+
+async function loadCss ():Promise<void> {
+    await import('prismjs/components/prism-css.js')
+}
+
+async function loadHtml ():Promise<void> {
+    await import('prismjs/components/prism-markup.js')
+}
+
+async function loadJson ():Promise<void> {
+    await import('prismjs/components/prism-json.js')
+}
+
+useHighlighter(prism({
+    js: loadJs,
+    javascript: loadJs,
+    ts: loadTs,
+    typescript: loadTs,
+    css: loadCss,
+    html: loadHtml,
+    json: loadJson,
+}))
 
 type MarkdownAreaElement = HTMLElement & {
     value:string;

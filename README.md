@@ -26,7 +26,44 @@ never outputs HTML.
 [See a live demo](https://substrate-system.github.io/markdown-area/)
 
 <details><summary><h2>Contents</h2></summary>
+
 <!-- toc -->
+
+- [Install](#install)
+- [Browser support](#browser-support)
+- [Getting started](#getting-started)
+  * [ESM and Common JS](#esm-and-common-js)
+- [Default value](#default-value)
+  * [The fallback textarea](#the-fallback-textarea)
+- [Attributes](#attributes)
+  * [Not supported](#not-supported)
+- [Properties](#properties)
+- [Methods](#methods)
+  * [Selection](#selection)
+  * [Programmatic changes](#programmatic-changes)
+- [Keyboard](#keyboard)
+- [Events](#events)
+- [Forms](#forms)
+  * [The submit shortcut](#the-submit-shortcut)
+- [Markdown dialect](#markdown-dialect)
+  * [Underline-bold](#underline-bold)
+- [Server rendering](#server-rendering)
+- [Code highlighting](#code-highlighting)
+  * [The Prism adapter](#the-prism-adapter)
+  * [Load ahead of time](#load-ahead-of-time)
+  * [Token colors](#token-colors)
+  * [Write your own highlighter](#write-your-own-highlighter)
+- [CSS](#css)
+  * [Import CSS](#import-css)
+  * [Span classes](#span-classes)
+  * [Colors](#colors)
+  * [Height](#height)
+  * [Avoid a flash of undefined content](#avoid-a-flash-of-undefined-content)
+- [Pre-built files](#pre-built-files)
+- [Develop](#develop)
+
+<!-- tocstop -->
+
 </details>
 
 ## Install
@@ -373,8 +410,10 @@ written here renders the same way in any GFM renderer. It recognizes:
   and bare URLs)
 * ATX headings (`#` to `######`)
 * thematic breaks
-* fenced code blocks, with the language label shown; indented code
-  blocks are styled the same way
+* fenced code blocks, with the language label shown, and the code
+  colored when you install a
+  [highlighter](#code-highlighting); indented code blocks are styled
+  the same way, never highlighted
 * blockquotes, bullet and ordered lists, and task list items, nested
   in any combination
 
@@ -442,6 +481,183 @@ Server-rendered markup is not a form field until the script runs. If
 the form must work without JavaScript, write a
 [fallback textarea](#the-fallback-textarea) instead of calling
 `render()`.
+
+## Code highlighting
+
+By default a fenced code block shows its code in a code font, in one
+color. Install a **highlighter** to color the code of every fenced
+block whose opening fence names a language, such as ` ```js `. The
+fences and language label look the same as before, and the value is
+unchanged. Inline code, indented code and fences with no language are
+never highlighted.
+
+There is one highlighter per page, shared by every `markdown-area`
+and by server rendering. `useHighlighter(null)` removes it.
+
+### The Prism adapter
+
+The package ships an adapter for [Prism](https://prismjs.com/) v1 as a
+separate entry, `@substrate-system/markdown-area/prism`. `prismjs` is
+an optional peer dependency, so install it yourself:
+
+```sh
+npm i -S prismjs
+```
+
+Pages that never import the adapter never download Prism. The adapter
+entry contains Prism core and no grammars.
+
+Pass `prism()` one **language loader** per fence name. A loader is a
+function that imports a Prism grammar:
+
+```js
+import { useHighlighter } from '@substrate-system/markdown-area'
+import { prism } from '@substrate-system/markdown-area/prism'
+
+async function loadJs () {
+    await import('prismjs/components/prism-clike.js')
+    await import('prismjs/components/prism-javascript.js')
+}
+
+async function loadTs () {
+    await loadJs()
+    await import('prismjs/components/prism-typescript.js')
+}
+
+async function loadCss () {
+    await import('prismjs/components/prism-css.js')
+}
+
+async function loadHtml () {
+    await import('prismjs/components/prism-markup.js')
+}
+
+async function loadJson () {
+    await import('prismjs/components/prism-json.js')
+}
+
+useHighlighter(prism({
+    js: loadJs,
+    javascript: loadJs,
+    ts: loadTs,
+    typescript: loadTs,
+    css: loadCss,
+    html: loadHtml,
+    json: loadJson,
+}))
+```
+
+A grammar downloads the first time a block in its language appears.
+Until it arrives the block is plain; then it re-colors in place,
+without moving the caret, firing `input`, or adding an undo step.
+
+The fence name is the first word after the opening fence, so
+` ```js title=x ` uses the `js` loader. A name with no loader stays
+plain, and so does a name whose loader rejects. A failed load is not
+retried.
+
+#### Dependency order
+
+Prism grammars write into a global `Prism` and do not load the
+grammars they build on, so each loader must import them first, in
+order. TypeScript extends JavaScript, which extends `clike`, so
+`loadTs` above imports `clike`, then `javascript`, then `typescript`.
+Prism's
+[components.json](https://github.com/PrismJS/prism/blob/master/components.json)
+lists each grammar's `require` entries. The adapter sets the global
+`Prism` when it is imported, so import the adapter before any grammar.
+
+#### Aliases
+
+After a loader resolves, the adapter looks the fence name up in
+`Prism.languages`. To accept several names for one language, map them
+all to the same loader function, as `js` and `javascript` share
+`loadJs` above. Names that share a loader share one download. Each name
+must also exist in `Prism.languages`; the stock grammars register
+common aliases such as `js`, `ts` and `html`.
+
+### Load ahead of time
+
+`load(lang)` starts loading a language now and resolves once it is
+available or has failed. It never rejects. Use it before server
+rendering, so the first paint is already highlighted:
+
+```ts
+import 'microtags/render-support'
+import {
+    MarkdownArea,
+    useHighlighter
+} from '@substrate-system/markdown-area'
+import { prism } from '@substrate-system/markdown-area/prism'
+
+const highlighter = prism({ js: loadJs, javascript: loadJs })
+useHighlighter(highlighter)
+await Promise.all([
+    highlighter.load('js'),
+    highlighter.load('javascript')
+])
+
+const html = MarkdownArea.render({}, {
+    children: '```js\nconst x = 1\n```'
+})
+```
+
+The same call works in the browser, to fetch a grammar before the user
+types a block in that language.
+
+### Token colors
+
+The library ships no token colors. Add a Prism theme:
+
+```js
+import 'prismjs/themes/prism.css'
+```
+
+Or write your own rules for Prism's token classes, scoped to the
+element:
+
+```css
+markdown-area .md-fenced-code {
+    & .token.keyword { color: rebeccapurple; }
+    & .token.string { color: seagreen; }
+    & .token.comment { color: gray; }
+}
+```
+
+As with the [span classes](#span-classes), do not change the size of
+characters or add generated content.
+
+### Write your own highlighter
+
+Any object with a `highlight` method works:
+
+```ts
+import {
+    useHighlighter,
+    type Highlighter
+} from '@substrate-system/markdown-area'
+
+const highlighter:Highlighter = {
+    highlight (code, lang) {
+        // return HTML, or null to render the block plain
+        return null
+    },
+    // optional: call the listener when a later highlight() call may
+    // return something new, so every markdown-area re-colors
+    subscribe (listener) {
+        return () => {}  // unsubscribe
+    }
+}
+
+useHighlighter(highlighter)
+```
+
+`highlight()` must return HTML whose text content is exactly `code`,
+with every character escaped as needed. Its output is inserted as
+HTML, so a highlighter that does not escape `<` and `&` turns text the
+user typed into markup and corrupts the value the form submits. The
+element does not check this. Prism escapes its input, so the Prism
+adapter is safe.
 
 ## CSS
 

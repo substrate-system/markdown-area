@@ -1,258 +1,250 @@
-# Prism code highlighting for fenced code blocks
+# Code highlighting for fenced code blocks, with a Prism adapter
 
 **Status:** ready-for-agent
 
 ## Problem Statement
 
-A fenced code block in the markdown area shows its token text as plain
-monospace text. Someone writing ```` ```js ```` sees the same flat text
-as for ```` ``` ````, even though the language is right there in the
-opening fence. The demo page's "Every token" example makes this obvious.
+A user writing a fenced code block in a markdown area sees its token
+text in a code font, but in one flat color. Code is much harder to read
+and check that way than in the editors and Markdown renderers they use
+elsewhere, and the language label they typed after the opening fence
+changes nothing.
 
-A page author who wants colored code has no way to get it. A page author
-who doesn't want it must not have to pay for it: the markdown area is a
-small form control, and one shipped grammar per language would grow the
-main bundle for everyone.
+A page author who wants highlighted code has no way to get it. The live
+preview renders every part of the value as escaped text, so there is no
+place to plug in a highlighter, and server render produces the same flat
+markup. Any library they bring would also have to keep the value exact:
+the host's `textContent` is the value (ADR-019), so a highlighter that
+adds or drops a single character corrupts what the form submits.
+
+Author-facing costs matter too. A page that never shows code should not
+download a highlighter, and a page that does should not download
+grammars for languages nobody writes.
 
 ## Solution
 
-The markdown area gains **code highlighting**: the token text of a
-fenced code block whose opening fence names a language is colored by
-that language's grammar, in place, with markers unchanged and the value
-untouched.
+The core gains one pluggable **highlighter** for the page. A page author
+installs it with `useHighlighter(highlighter)`, and from then on the
+token text of every fenced code block whose opening fence names a
+language is rendered from the highlighter's HTML, both in the browser
+and in server render. The fences and language label (markers) look the
+same as before, and the value, form value and selection API are
+unchanged. With no highlighter installed, nothing changes.
 
-Highlighting is opt-in and pluggable. The main component knows only a
-small **highlighter** contract and ships no highlighter. A separate
-entry point, `@substrate-system/markdown-area/prism`, provides a
-highlighter built on [Prism](https://prismjs.com/). The page author
-composes it in. They pass one **language loader** per language they
-want, each a function that dynamically imports Prism's grammar file.
-A grammar downloads the first time a code block in that language shows
-up, not before.
+The library ships a Prism adapter as a separate, opt-in entry,
+`@substrate-system/markdown-area/prism`. The page author passes one
+**language loader** per fence name (a function that dynamically imports
+that Prism grammar), so a grammar is downloaded only the first time a
+block in that language appears. A block shows plain until its grammar
+arrives, then re-colors in place without moving the caret, firing
+`input`, or adding to undo history. For server render, the author loads
+grammars ahead of time so the first paint is already highlighted.
 
-Until a grammar has loaded, its code blocks show as they do today. When
-it arrives, every markdown area on the page re-styles, and its code
-blocks become highlighted without disturbing the caret, the value, the
-undo history or the input events.
+The library ships no token colors. The author adds a Prism theme or
+their own styles for Prism's token classes.
 
 ## User Stories
 
-1. As a page author, I want to turn on code highlighting by installing
-   a highlighter once, so that every markdown area on the page
-   highlights code blocks.
-2. As a page author, I want to choose exactly which languages are
-   available, so that I control what my users can highlight and what my
-   page can download.
-3. As a page author, I want each language's grammar fetched only when a
-   code block in that language first appears, so that pages without
-   code pay nothing for it.
-4. As a page author who installs no highlighter, I want the main
-   component to include no Prism code at all, so that my bundle does
-   not grow.
-5. As a page author, I want to register aliases (`js` and `javascript`)
-   for the same grammar, so that either fence spelling highlights.
-6. As a page author, I want to use any Prism stylesheet, or my own, to
-   color the code, so that highlighting matches my site.
-7. As a user typing in a markdown area, I want my caret and selection
-   to stay where they are when a grammar finishes loading and the code
-   block re-colors, so that typing is not interrupted.
-8. As a user, I want the grammar arriving to cause no undo step and no
-   `input` event, so that undo and change tracking see only my edits.
-9. As a user, I want a code block whose language is unknown, unlisted
-   or failed to load to keep showing as plain code, so that nothing
-   breaks.
-10. As a user typing a new code block, I want highlighting to follow
-    as I type, including while the closing fence is not written yet.
-11. As a page author using server render, I want code blocks to come
-    out highlighted when I load their grammars first, so that the first
-    paint is already colored.
-12. As a page author, I want the form value, `textContent` and
-    selection API to see only the value, so that highlighting never
-    leaks into submitted text.
+1. As a user, I want code in a fenced code block colored by its
+   language, so that I can read and check it as I write.
+2. As a user, I want a block to re-color by itself once its language
+   is available, so that I never have to retype or refresh to see
+   highlighting.
+3. As a user, I want my caret, selection and undo history untouched
+   when a block re-colors, so that highlighting never interrupts or
+   corrupts my typing.
+4. As a user, I want a block to stay highlighted while I type in it,
+   including before I write the closing fence, so that highlighting
+   does not flicker on and off.
+5. As a user, I want a block in a language the page does not support
+   to show plain, as before, so that unsupported code is still readable
+   and kept in my value.
+6. As a page author, I want to install one highlighter for every
+   markdown area on the page with a single call, so that I don't have
+   to configure each element.
+7. As a page author, I want highlighting to be opt-in and in a separate
+   entry, so that pages without code don't pay for a highlighter.
+8. As a page author, I want to list the languages I support, each with
+   its own loader, so that grammars are downloaded only when a block
+   uses them.
+9. As a page author, I want aliases such as `js` and `javascript` to
+   share one loader and one download, so that writers can use either
+   name.
+10. As a page author, I want to load languages ahead of time, so that
+    server render produces highlighted markup on first paint.
+11. As a page author, I want a failed grammar download to leave blocks
+    plain without throwing or logging, so that a network error never
+    breaks the form.
+12. As a page author, I want to style highlighted tokens with a stock
+    Prism theme or my own CSS, so that code matches my page.
+13. As a page author, I want the submitted form value to be the exact
+    text the user typed, with or without highlighting, so that
+    highlighting can't corrupt stored data.
+14. As a page author using a highlighter other than Prism, I want a
+    small documented contract, so that I can write my own adapter.
 
 ## Implementation Decisions
 
-**Highlighter contract (main component).**
+- **Highlighter contract.** The core defines and exports a `Highlighter`
+  type and a `useHighlighter(highlighter)` function from the main
+  entry. `useHighlighter(null)` uninstalls. There is one highlighter per
+  page (per process in Node), shared by every markdown area and by
+  server render. The type, as settled in planning:
 
-- The main entry exports a `Highlighter` type and a registration call,
-  `useHighlighter(highlighter | null)`. It installs one highlighter for
-  every markdown area on the page and for server render. `null`
-  uninstalls it. This replaces the `MarkdownArea.use(...)` sketch from
-  the design conversation. A named export avoids augmenting the class
-  the microtags builder returns, and it matches the fact that the
-  highlighter is global.
-- A highlighter has a synchronous `highlight(code, lang)` that returns
-  either an HTML string or `null`. `null` means "not available now"
-  (unknown language, grammar not loaded yet, load failed). The core
-  renders plain escaped text for `null`, exactly as today.
-- A highlighter may offer `subscribe(listener)`, which returns an
-  unsubscribe function. It calls the listener when a language becomes
-  available. The core subscribes when a markdown area connects and
-  unsubscribes in the setup cleanup.
-- A highlighter must return HTML whose text content equals `code`
-  exactly. That keeps [ADR-019](../../docs/adr/ADR-019-textcontent-is-the-value.md)
-  true: the host's `textContent` is always the value. The core trusts
-  this and does not verify it.
-- `lang` is the first whitespace-delimited word of the opening fence's
-  info string, as the tokenizer records it on the `fenced-code` token.
-  A fence with no info string never calls the highlighter.
-- The highlighter sees only the fenced code block's token text, the
-  lines between the fences, or up to the end of the value when the
-  block is not closed. Markers (the fence lines) render exactly as
-  today.
-- Live preview rendering takes the installed highlighter into account.
-  Both the client re-style path and server render go through the same
-  render function, so both highlight the same way. The tokenizer stays
-  unchanged and stays free of the highlighter.
+  ```ts
+  interface Highlighter {
+      highlight(code:string, lang:string):string|null;
+      subscribe?(listener:() => void):() => void;
+  }
+  ```
 
-**Re-style when a grammar arrives.**
-
-- When a subscribed highlighter reports a new language, each connected
-  markdown area re-styles through the existing caret-preserving path
-  (`applyPreview`), never by setting `textContent` (see the live
-  preview re-styling note in AGENTS.md).
-- This re-style changes no value. It pushes no undo history entry,
-  dispatches no `input` or `change` event, and leaves validity and the
-  form value untouched.
-- A re-style is deferred while IME composition is in progress, like
-  every other re-style. It must not leave a stuck flag that blocks later
-  re-styles (AGENTS.md, list continuation note).
-
-**Prism adapter (`@substrate-system/markdown-area/prism`).**
-
-- It is a new source module built as its own entry. The existing `./*`
-  package export already maps it, so no export map change is needed.
-- It exports a factory, `prism(languages)`. `languages` maps a fence
-  language name to a language loader, `() => Promise<unknown>`. The
-  factory returns a `Highlighter` with `subscribe`, plus
-  `load(lang):Promise<void>` for loading ahead of time (server render,
-  tests, avoiding the first plain paint).
-- `highlight(code, lang)`:
-  - For a language that is not a key in `languages`, it returns `null`
-    and loads nothing.
-  - For a key whose grammar is not loaded, it starts the load (at most
-    one in flight per loader) and returns `null`.
-  - Once loaded, it returns Prism's highlighted HTML for the grammar.
-- After a loader resolves, the grammar is looked up in
-  `Prism.languages` under the same key. Prism's component files register
-  their usual aliases (`js`, `ts`, `html`, ...), so the key is the fence
-  name. If the key is missing after the load, the language counts as
-  failed.
-- Two keys with the same loader function share one load.
-- A rejected loader marks that language failed for the life of the
-  page. It is not retried, its blocks stay plain, and nothing throws.
-  The adapter does not log anything about the failure.
-- Subscribers are notified once per language, after it becomes
-  available.
-- Prism v1 component files are not real modules. They write into a
-  global `Prism` and do not load the grammars they depend on. So the
-  adapter:
-  - imports Prism core statically (only in this entry, never in the
-    main one),
-  - puts it on `globalThis.Prism` before any loader runs,
-  - turns off Prism's automatic page highlighting (manual mode), so it
-    never scans the host page.
-- Loading a grammar's dependencies is the page author's job, done in
-  that language's loader: `ts` imports `clike`, then `javascript`, then
-  `typescript`. The README documents this with working loaders for the
-  languages the demo uses.
-
-**Packaging.**
-
-- `prismjs` becomes an optional `peerDependency` (`^1.30.0`) and a
-  `devDependency`. `@types/prismjs` becomes a `devDependency`.
-- The main entry's build output must not contain Prism. The adapter
-  entry contains Prism core and no grammars.
-
-**Styling.**
-
-- The library ships no token colors. Prism's token classes (`.token`,
-  `.keyword`, ...) are styled by whatever Prism theme the page author
-  includes. The existing `.md-fenced-code` rules are unchanged.
-
-**Demo page.**
-
-- The demo installs the Prism adapter with loaders for at least `js`,
-  `javascript`, `ts`, `typescript`, `css`, `html` and `json`, and
-  includes a stock Prism theme. The ```` ```js ```` block in the
-  "Every token" example then shows highlighted.
-
-**Docs.**
-
-- A new ADR records the decision: a pluggable highlighter in the core,
-  with Prism as an opt-in adapter entry and grammars loaded on first use.
-- The glossary gains **Code highlighting**, **Highlighter** and
-  **Language loader**. "Code highlighting" applies only to the token
-  text of a fenced code block. It is distinct from the live preview,
-  whose entry keeps avoiding "syntax highlighting".
-- The README gets a code highlighting section: installing the adapter,
-  writing loaders (including dependency order), loading ahead of time
-  for server render, and adding a Prism theme.
-- AGENTS.md gets a note on the highlighter seam and the global-`Prism`
-  requirement.
+  `highlight()` returns HTML, or `null` to mean "render this block as
+  today". `subscribe` is optional, and tells markdown areas that a
+  later `highlight()` call may return something new.
+- **Text must survive.** The highlighter must return HTML whose text
+  content equals `code` exactly, with every character escaped as
+  needed. This keeps ADR-019 true. The core trusts the highlighter and
+  does not verify its output.
+- **Where highlighting applies.** Only to the token text of a fenced
+  code block whose opening fence has an info string: the lines between
+  the fences, or up to the end of the value when the block is not
+  closed. Fence lines, including the language label, render as markers
+  exactly as today. Inline code, indented code and fences without an
+  info string never reach the highlighter.
+- **Language name.** `lang` is the first whitespace-delimited word of
+  the info string. The `marked` lexer records the whole info string on
+  the token (`` ```js title=x `` gives `js title=x`), and the tokenizer
+  passes it through unchanged. The live preview module takes the first
+  word itself. The tokenizer stays unchanged and knows nothing about
+  highlighting (ADR-014).
+- **One render path.** Highlighting happens in `renderPreview` in the
+  live preview module, which already serves both the client re-style
+  and server render, so both highlight the same way.
+- **Re-style on notification.** Each markdown area subscribes to the
+  installed highlighter (when it has `subscribe`) on connect, and
+  unsubscribes in the setup cleanup. Installing or uninstalling a
+  highlighter while areas are connected moves every connected area to
+  the current one. On notification an area re-styles through the
+  existing caret-preserving path (`applyPreview`), never by setting
+  `textContent`. This re-style changes no value, so it pushes no undo
+  history entry, fires no `input` or `change` event, and leaves validity
+  and the form value alone. Like every re-style, it waits for IME
+  composition to end, and it must not leave a flag set that blocks
+  later re-styles.
+- **Prism adapter entry.** A new source module, built as its own entry
+  and published as `@substrate-system/markdown-area/prism`. The existing
+  `./*` export already maps it, so the export map does not change. It
+  exports `prism(languages)`, where `languages` maps a fence name to a
+  language loader `() => Promise<unknown>`. It returns a `Highlighter`
+  with `subscribe`, plus `load(lang):Promise<void>`.
+- **Adapter behavior.**
+  - A name not in `languages`: `highlight()` returns `null` and loads
+    nothing.
+  - A listed name whose grammar is not loaded: `highlight()` starts the
+    load (at most one load in flight per loader function) and returns
+    `null`.
+  - A loaded name: `highlight()` returns Prism's HTML for that grammar.
+  - After a loader resolves, the grammar is looked up in
+    `Prism.languages` under the same name. If it is missing there, the
+    language counts as failed.
+  - Names that share one loader function share one load.
+  - A rejected loader marks that language failed for the life of the
+    page. It is not retried, its blocks stay plain, and nothing is
+    thrown or logged.
+  - Subscribers are notified once per language, after it becomes
+    available.
+  - `load(lang)` loads ahead of time and resolves once the language is
+    available or has failed.
+- **Prism's global.** Prism v1 component files write into a global
+  `Prism` and do not load their own dependencies. The adapter imports
+  Prism core statically (only in the adapter entry), sets
+  `globalThis.Prism` before any loader runs, and puts Prism in manual
+  mode so it never scans the host page. Loading a grammar's
+  dependencies (`clike` before `javascript` before `typescript`) is the
+  page author's job, inside the loader.
+- **Packaging.** `prismjs` becomes an optional peer dependency
+  (`^1.30.0`, marked optional in `peerDependenciesMeta`) and a dev
+  dependency, and `@types/prismjs` becomes a dev dependency. The main
+  entry's build output contains no Prism. The adapter entry contains
+  Prism core and no grammars.
+- **Docs.** A new ADR (the next number after ADR-020) records the
+  pluggable highlighter in the core, Prism as an opt-in adapter entry,
+  and grammars loaded on first use. The glossary gains **Code
+  highlighting** (applies only to the token text of a fenced code
+  block), **Highlighter** and **Language loader**. The **Live preview**
+  entry keeps avoiding "syntax highlighting", since the live preview and
+  code highlighting are different things. AGENTS.md gains a note on the
+  highlighter seam and the global-`Prism` requirement. The README gains
+  a code highlighting section, and the demo page shows highlighting
+  working with a stock Prism theme.
+- **Amends the original markdown-area spec.** That spec listed fenced
+  code blocks with "language label shown, no syntax highlighting". With
+  no highlighter installed that still holds; with one installed, the
+  token text is highlighted. The existing `.md-fenced-code` styling and
+  the span class API are unchanged.
 
 ## Testing Decisions
 
-- Tests exercise only the public API: `useHighlighter`, the `prism()`
-  adapter with real Prism grammars, the `<markdown-area>` element and
-  `MarkdownArea.render()`. There is no new test suite and no direct
-  test of the render function or adapter internals.
-- Good tests check observable behavior: the host's `textContent`
-  equals the value, the caret offset is preserved, events and undo
-  behave correctly, and the fenced code block's token text gains
-  element structure after highlighting. Per the project rules, they
-  never assert specific HTML text, Prism class names or CSS.
-- **Browser seam (`test/index.ts`)**, prior art in the existing
-  fenced-code and live preview tests in that file:
-  - With the adapter installed and a ```` ```js ```` block in the
-    value, the code block's token text contains no highlight elements
-    before the grammar loads and does contain them afterwards.
-  - Throughout, `value` and `textContent` are equal to the original
-    value.
-  - When the grammar arrives while the area is focused, the caret
-    offset (`selectionStart` / `selectionEnd`) is unchanged.
-  - The grammar arriving fires no `input` event, and a following undo
-    does not undo anything the user did not do.
-  - An unlisted language and a rejecting loader both leave the block
-    plain and throw nothing.
-  - Typing into a highlighted block keeps it highlighted and keeps the
-    value exact.
-  - Each test controls load timing with a loader that wraps the real
-    Prism import behind a promise the test resolves. Each test
-    uninstalls the highlighter (`useHighlighter(null)`) before ending,
-    because the document and the highlighter are shared. It also
-    follows the unique-`id`, `waitFor('#id')` and `el.remove()` rules.
-    Waits stay short to fit the tapout time budget.
-- **Server render seam (`test/ssr.ts`)**, prior art in the existing
-  `render with ...` tests:
-  - After `await highlighter.load('js')`, `MarkdownArea.render()` of a
-    value with a ```` ```js ```` block produces highlight elements
-    inside the code block, and the markup's text equals the value.
-  - Without loading first, the same render produces the code block
-    plain.
-  - With no highlighter installed, the output is unchanged from today.
-- The bundled Node suite must handle the Prism grammar files' global
-  `Prism` (the adapter provides it). Paths must not come from
-  `import.meta.url` (AGENTS.md, Node suites note).
+- **What a good test is.** Tests exercise only the public API:
+  `useHighlighter`, `prism()`, `load()`, `MarkdownArea.render()`, and a
+  `<markdown-area>` element. They assert observable behavior. Examples:
+  elements appear inside the code block's token text, the markup's text
+  equals the value, the highlighter received specific arguments, a
+  loader was called a given number of times, the caret did not move, an
+  event did not fire. They never assert specific HTML text, Prism class
+  names or CSS. Every test uninstalls with `useHighlighter(null)` before
+  it ends, because the highlighter is page-global.
+- **Seam 1, server render in Node (primary).** The highlighter contract
+  and the Prism adapter are tested through `useHighlighter` +
+  `MarkdownArea.render()` in the Node SSR suite. Contract tests use a
+  small hand-written fake highlighter that wraps code in an element and
+  records its arguments. Adapter tests use real Prism grammars from
+  `prismjs/components/`. The bundled Node suite is CJS, so it must not
+  derive paths from `import.meta.url`, and it relies on the adapter
+  setting the global `Prism`. Prior art: the existing server render
+  tests in the SSR suite.
+- **Seam 2, the element in the browser.** Re-styling when a grammar
+  arrives is tested with real `<markdown-area>` hosts in the browser
+  suite. These tests check caret preservation, no `input` event, undo
+  untouched, IME deferral, typing in highlighted and unclosed blocks,
+  and no re-style after removal. Each test controls load timing with a
+  loader that wraps the real Prism import behind a promise the test
+  resolves. Prior art: the existing host tests in the browser suite,
+  following the AGENTS.md rules (unique `id`, `waitFor('#id')`,
+  `el.remove()`, short waits within the tapout budget).
+- **Not tested automatically.** The README, the demo page and the
+  stylesheet (project rule). That the main build output contains no
+  Prism, and the adapter entry contains Prism core and no grammars, is
+  checked by hand after `npm run build`.
 
 ## Out of Scope
 
-- Highlighting inline code spans (`` `code` ``).
-- A different highlighter per markdown area. The highlighter is global.
-- Resolving Prism grammar dependencies automatically, or shipping a
-  ready-made language map.
-- Prism plugins (line numbers, copy button, ...) and Prism v2.
-- Token colors or a theme shipped by this library.
-- Highlighters other than Prism, beyond the contract making them
-  possible.
-- Re-highlighting cost tuning (incremental or per-block caching). The
-  whole value is re-rendered per re-style as today.
+- Token colors or a theme shipped by the library.
+- Adapters for other highlighters (Shiki, highlight.js, Prism v2). The
+  contract allows them, but only the Prism adapter is built.
+- Highlighting inline code, indented code blocks, or fences with no
+  info string. Guessing a language from the code is also out.
+- Loading a grammar's dependencies automatically, or a built-in table
+  of languages or aliases. The page author's loader map is the only
+  source.
+- A highlighter per element. There is one per page.
+- Prism plugins (line numbers, copy buttons, and so on).
+- Retrying a failed grammar load.
+- Verifying that a highlighter's output preserves the text.
 
 ## Further Notes
 
-- The `md-fenced-code` span and its markers stay the semver-covered
-  styling API. Prism's `.token` classes appear only inside the token
-  text, and only when the page author installs the adapter.
-- `prismjs` 1.30.0 is the current release, and the Prism v1 line is in
-  maintenance. The highlighter contract is what keeps a later switch
-  (Prism v2, Shiki, ...) away from the core.
+- **Trust boundary.** Until now, every part of the value was inserted
+  as escaped text. A highlighter's output is inserted as HTML, so a
+  custom highlighter that fails to escape `<` or `&` lets user-typed
+  text become markup, and also breaks the value. Prism encodes its
+  input, so the shipped adapter is safe. The README's section on writing
+  a custom highlighter should state this requirement plainly.
+- **Performance.** Re-styling re-renders the whole value at most once
+  per animation frame, so every re-style calls `highlight()` again for
+  every block. The existing goal of smooth typing up to about 20KB
+  still applies. Caching highlighted output is a possible follow-up
+  if profiling shows a need, but not part of this work.
+- **Tickets.** This spec is broken down in this directory's `issues/`:
+  01 highlighter contract, 02 Prism adapter, 03 re-style on grammar
+  arrival, 04 demo and README.

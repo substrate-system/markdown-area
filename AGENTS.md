@@ -177,6 +177,79 @@ Any code path that changes the host's displayed text must call
 assignment destroys the preview spans. This includes form lifecycle
 callbacks (reset, restore) and the value setter.
 
+### Code highlighter seam
+
+`useHighlighter()` and the `Highlighter` type live in
+`src/live-preview.ts` and are re-exported from `src/index.ts`. The
+installed highlighter is module-global (one per page / Node process),
+so every test that installs one must call `useHighlighter(null)` before
+it ends. `renderPreview` calls it only for fenced code with an info
+string, passing the first word of `tk.lang` (the tokenizer keeps the
+whole info string).
+
+The tokenizer's `text` range for an UNCLOSED fence stops one character
+short of the end of the value. The highlight path computes its own
+range (to `value.length` when there is no close marker) instead of
+changing the tokenizer, and only when `highlight()` returns non-null,
+so output with no highlighter stays byte-identical.
+
+Each markdown area follows the installed highlighter through
+`watchHighlighter()` (internal to `src/live-preview.ts`, not re-exported):
+it subscribes `scheduleRestyle` to the current highlighter's `subscribe`,
+drops the old subscription when `useHighlighter` installs another, and
+unsubscribes on teardown. A notification re-styles through
+`scheduleRestyle` -> `applyPreview`, so it inherits caret restore and IME
+deferral and pushes no history and fires no events.
+
+Many browser tests leave hosts connected, and every connected host
+subscribes too. A test that counts subscribers must count relative to
+the number already subscribed.
+
+### Setup teardown in microtags
+
+microtags IGNORES a function returned from `.setup()`. Register teardown
+with `ctx.onCleanup(fn)`. It runs one microtask after the host is
+removed (so a same-tick re-insert keeps its setup); tests that check
+teardown must `await` a couple of microtasks after `el.remove()`.
+
+### Prism adapter and the global `Prism`
+
+`src/prism.ts` is the opt-in `/prism` entry. It is the only module
+that imports Prism, and it imports `prismjs/components/prism-core.js`,
+not `prismjs` (the main file bundles several grammars). Never import
+it from `src/index.ts` or `src/live-preview.ts` -- the main entry's
+build must stay Prism-free.
+
+Prism v1 grammar files (`prismjs/components/prism-*.js`) write into a
+global `Prism` and do not load their own dependencies. The adapter sets
+`globalThis.Prism` and `Prism.manual = true` at import time, so a
+loader must run after the adapter module is imported, and must load
+dependencies itself (`clike` before `javascript`). The bundled Node SSR
+suite relies on the adapter for that global; in its CJS bundle the
+dynamic `import('prismjs/components/...')` becomes a lazy `require`, so
+use package specifiers, never paths derived from `import.meta.url`.
+
+`Prism.languages` is process-global and shared across tests, so a
+grammar loaded by one test is visible to the next. The adapter tracks
+readiness per `prism()` instance (a name highlights only after that
+instance's own loader settled), which keeps "not loaded yet" tests
+deterministic regardless of test order.
+
+Prism's `util.encode` rewrites every U+00A0 to a plain space, so raw
+`Prism.highlight()` output breaks ADR-019 for values with NBSPs. The
+adapter re-inserts them after highlighting by walking the HTML (tags
+skipped, an entity counts as one character). Any new adapter must check
+its library for similar normalization of the input text.
+
+### Demo and README loaders stay in sync
+
+`example/index.ts` installs the Prism adapter with the same language
+loaders the README's code highlighting section shows. Change both
+together. The demo imports `prismjs/themes/prism.css` for token colors;
+the library stylesheet has none. To check the demo by script, set
+`value` and then make one edit with `execCommand('insertText')` --
+inserting text containing `\n` that way can drop the newlines.
+
 ### Server render with microtags
 
 `MarkdownArea.render({}, { children: 'markdown text' })` passes the

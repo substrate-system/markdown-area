@@ -49,6 +49,14 @@
     "marked": "^18.3.0",
     "microtags": "^0.1.5"
   },
+  "peerDependencies": {
+    "prismjs": "^1.30.0"
+  },
+  "peerDependenciesMeta": {
+    "prismjs": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.6.0",
     "@substrate-system/debug": "^0.9.60",
@@ -56,6 +64,7 @@
     "@substrate-system/redeye": "^0.1.9",
     "@substrate-system/tapout": "^0.0.37",
     "@substrate-system/tapzero": "^0.10.16",
+    "@types/prismjs": "^1.26.6",
     "auto-changelog": "^2.4.0",
     "browserslist": "^4.28.1",
     "esbuild": "^0.28.2",
@@ -65,6 +74,7 @@
     "markdown-toc": "^1.2.0",
     "newneostandard": "^0.14.3",
     "preact": "^10.29.8",
+    "prismjs": "^1.30.0",
     "stylelint": "^17.0.0",
     "stylelint-config-standard": "^40.0.0",
     "tap-spec": "^5.0.0",
@@ -75,9 +85,10 @@
   "author": "nichoth <nichoth@nichoth.com> (https://nichoth.com)",
   "license": "SEE LICENSE IN LICENSE",
   "allowScripts": {
-    "esbuild@0.28.2": true,
-    "lightningcss-cli@1.33.0": true,
     "fsevents@2.3.3": true,
-    "protobufjs@7.6.6": true
+    "esbuild": true,
+    "lightningcss-cli": true,
+    "protobufjs": true,
+    "@google/genai": true
   }
 }

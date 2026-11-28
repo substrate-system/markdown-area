@@ -1,6 +1,11 @@
 import { test } from '@substrate-system/tapzero'
 import 'microtags/render-support'
-import { MarkdownArea } from '../src/index.js'
+import {
+    MarkdownArea,
+    useHighlighter,
+    type Highlighter,
+} from '../src/index.js'
+import { prism } from '../src/prism.js'
 
 function decodeHtmlText (html:string):string {
     return html
@@ -344,3 +349,317 @@ test('server render drops exactly one leading newline', t => {
         'one newline dropped, the second kept'
     )
 })
+
+// -- Code highlighting: the highlighter contract --
+
+function innerOf (html:string):string {
+    return html
+        .replace(/^<markdown-area[^>]*>/, '')
+        .replace(/<\/markdown-area>$/, '')
+}
+
+function renderValue (value:string):string {
+    return innerOf(MarkdownArea.render({}, { children: value }))
+}
+
+/**
+ * A fake highlighter that wraps the code in an `x-hl` element (its own
+ * tag, not library markup) and records every call.
+ */
+function fakeHighlighter ():Highlighter & {
+    calls:Array<{ code:string; lang:string }>
+} {
+    const calls:Array<{ code:string; lang:string }> = []
+    return {
+        calls,
+        highlight (code:string, lang:string):string {
+            calls.push({ code, lang })
+            const escaped = code
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+            return `<x-hl>${escaped}</x-hl>`
+        },
+    }
+}
+
+function highlighted (html:string):string[] {
+    return [...html.matchAll(/<x-hl>([\s\S]*?)<\/x-hl>/g)]
+        .map(m => decodeHtmlText(m[1]))
+}
+
+test('a highlighter renders the token text of a fenced block', t => {
+    const fake = fakeHighlighter()
+    useHighlighter(fake)
+    const value = 'intro\n\n```js\nconst a = 1 < 2\n```\n\nafter'
+    const html = renderValue(value)
+    useHighlighter(null)
+
+    t.deepEqual(
+        highlighted(html),
+        ['const a = 1 < 2'],
+        'the highlighter element wraps exactly the token text'
+    )
+    t.equal(
+        decodeHtmlText(html),
+        value,
+        'the markup text equals the value'
+    )
+})
+
+test('the highlighter gets the lines between fences and the first word',
+    t => {
+        const fake = fakeHighlighter()
+        useHighlighter(fake)
+        renderValue('```js title=x\nline one\nline two\n```\n')
+        useHighlighter(null)
+
+        t.deepEqual(
+            fake.calls,
+            [{ code: 'line one\nline two', lang: 'js' }],
+            'called once with the code lines and the language name'
+        )
+    })
+
+test('an unclosed fence passes the text up to the end of the value', t => {
+    const fake = fakeHighlighter()
+    useHighlighter(fake)
+    const value = 'intro\n\n```js\nfoo\n\nbar'
+    const html = renderValue(value)
+    useHighlighter(null)
+
+    t.deepEqual(
+        fake.calls,
+        [{ code: 'foo\n\nbar', lang: 'js' }],
+        'the code runs to the end of the value'
+    )
+    t.equal(
+        decodeHtmlText(html),
+        value,
+        'the markup text equals the value'
+    )
+})
+
+test('a fence with no info string never calls the highlighter', t => {
+    const fake = fakeHighlighter()
+    useHighlighter(fake)
+    renderValue('```\nplain\n```\n\n~~~\nalso plain\n~~~')
+    useHighlighter(null)
+
+    t.equal(fake.calls.length, 0, 'the highlighter was not called')
+})
+
+const FENCED_VALUES = [
+    'intro\n\n```js title=x\nconst a = 1 < 2\n```\n\nafter',
+    '```js\nfoo',
+    '```js\nfoo\n\nbar\n',
+    '```js\n```',
+    '```js',
+    '```\nplain\n```',
+]
+
+test('a highlighter returning null leaves the output unchanged', t => {
+    const before = FENCED_VALUES.map(renderValue)
+    let calls = 0
+    useHighlighter({
+        highlight () {
+            calls++
+            return null
+        },
+    })
+    const after = FENCED_VALUES.map(renderValue)
+    useHighlighter(null)
+
+    t.ok(calls > 0, 'the highlighter was asked')
+    t.deepEqual(after, before, 'output identical to no highlighter')
+})
+
+test('after useHighlighter(null) the output is as with none installed',
+    t => {
+        const before = FENCED_VALUES.map(renderValue)
+        useHighlighter(fakeHighlighter())
+        const during = FENCED_VALUES.map(renderValue)
+        useHighlighter(null)
+        const after = FENCED_VALUES.map(renderValue)
+
+        t.notDeepEqual(during, before, 'the highlighter changed output')
+        t.deepEqual(after, before, 'uninstalling restores the output')
+    })
+
+// -- Code highlighting: the Prism adapter --
+
+const JS_VALUE = 'intro\n\n```js\nconst a = 1 < 2 && "x"\n```\n\nafter'
+
+/**
+ * Real Prism grammar loaders. Prism v1 components write into the global
+ * `Prism`, which the adapter provides.
+ */
+async function loadJs ():Promise<void> {
+    await import('prismjs/components/prism-clike.js')
+    await import('prismjs/components/prism-javascript.js')
+}
+
+/** Count of elements inside the fenced code block's token text. */
+function codeElementCount (html:string):number {
+    const block = html.match(
+        /<span class="md-fenced-code">([\s\S]*)<\/span>/
+    )
+    if (!block) return 0
+    // markers are spans of class md-marker; count anything else
+    const tags = [...block[1].matchAll(/<(\w+)([^>]*)>/g)]
+        .filter(m => !/md-marker|md-fenced-code/.test(m[2]))
+    return tags.length
+}
+
+test('after load(), Prism highlights a js block and keeps the text',
+    async t => {
+        const hl = prism({ js: loadJs })
+        await hl.load('js')
+        useHighlighter(hl)
+        const html = renderValue(JS_VALUE)
+        useHighlighter(null)
+
+        t.ok(
+            codeElementCount(html) > 0,
+            'highlight elements inside the code block'
+        )
+        t.equal(
+            decodeHtmlText(html),
+            JS_VALUE,
+            'the markup text equals the value'
+        )
+    })
+
+test('Prism keeps a non-breaking space in a highlighted block',
+    async t => {
+        const value = '```js\nlet a = "x y" + 1\n```'
+        const hl = prism({ js: loadJs })
+        await hl.load('js')
+        useHighlighter(hl)
+        const html = renderValue(value)
+        useHighlighter(null)
+
+        t.ok(
+            codeElementCount(html) > 0,
+            'highlight elements inside the code block'
+        )
+        t.equal(
+            decodeHtmlText(html),
+            value,
+            'the markup text equals the value'
+        )
+    })
+
+test('without loading first, a js block renders plain', t => {
+    let calls = 0
+    const hl = prism({
+        js: () => {
+            calls++
+            return loadJs()
+        },
+    })
+    useHighlighter(hl)
+    const html = renderValue(JS_VALUE)
+    useHighlighter(null)
+
+    t.equal(codeElementCount(html), 0, 'no elements in the code block')
+    t.equal(decodeHtmlText(html), JS_VALUE, 'the markup text is the value')
+    t.equal(calls, 1, 'the render started the load')
+})
+
+test('a language not in the map renders plain and loads nothing', t => {
+    let calls = 0
+    const hl = prism({
+        js: () => {
+            calls++
+            return loadJs()
+        },
+    })
+    useHighlighter(hl)
+    const html = renderValue('```python\nx = 1 < 2\n```\n')
+    useHighlighter(null)
+
+    t.equal(codeElementCount(html), 0, 'no elements in the code block')
+    t.equal(calls, 0, 'no loader was called')
+})
+
+test('two keys sharing a loader load once, and both highlight',
+    async t => {
+        let calls = 0
+        const shared = () => {
+            calls++
+            return loadJs()
+        }
+        const hl = prism({ js: shared, javascript: shared })
+        await hl.load('js')
+        useHighlighter(hl)
+        const jsHtml = renderValue('```js\nconst a = 1\n```\n')
+        const longHtml = renderValue('```javascript\nconst a = 1\n```\n')
+        useHighlighter(null)
+
+        t.equal(calls, 1, 'the shared loader ran once')
+        t.ok(codeElementCount(jsHtml) > 0, 'js highlights')
+        t.ok(codeElementCount(longHtml) > 0, 'javascript highlights')
+    })
+
+test('repeated highlight() before a load settles starts one load',
+    async t => {
+        let calls = 0
+        const hl = prism({
+            js: () => {
+                calls++
+                return loadJs()
+            },
+        })
+        hl.highlight('a', 'js')
+        hl.highlight('b', 'js')
+        hl.highlight('c', 'js')
+        await hl.load('js')
+        hl.highlight('d', 'js')
+
+        t.equal(calls, 1, 'the loader ran once')
+    })
+
+test('a rejecting loader leaves blocks plain and is not retried',
+    async t => {
+        let calls = 0
+        const hl = prism({
+            js: () => {
+                calls++
+                return Promise.reject(new Error('nope'))
+            },
+        })
+        useHighlighter(hl)
+        renderValue(JS_VALUE)
+        await hl.load('js')
+        const html = renderValue(JS_VALUE)
+        renderValue(JS_VALUE)
+        useHighlighter(null)
+
+        t.equal(codeElementCount(html), 0, 'the block stays plain')
+        t.equal(calls, 1, 'the loader was not called again')
+    })
+
+test('a loader that does not register the grammar leaves it plain',
+    async t => {
+        const hl = prism({ nolang: () => Promise.resolve() })
+        await hl.load('nolang')
+        useHighlighter(hl)
+        const html = renderValue('```nolang\nconst a = 1\n```\n')
+        useHighlighter(null)
+
+        t.equal(codeElementCount(html), 0, 'the block stays plain')
+    })
+
+test('a subscriber is called once when a language becomes available',
+    async t => {
+        let notified = 0
+        const hl = prism({ js: loadJs })
+        hl.subscribe(() => { notified++ })
+        hl.highlight('a', 'js')
+        await hl.load('js')
+        hl.highlight('a', 'js')
+        await hl.load('js')
+
+        t.equal(notified, 1, 'notified exactly once')
+    })

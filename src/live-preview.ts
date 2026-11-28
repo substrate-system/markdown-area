@@ -14,6 +14,46 @@ function spanOpen (cls:string):string {
 
 const SPAN_CLOSE = '</span>'
 
+/**
+ * Renders the token text of a fenced code block as HTML. The returned
+ * HTML's text content must equal `code` exactly (ADR-019), with every
+ * character escaped as needed -- the output is inserted as markup and
+ * is not verified. Return `null` to render the block as plain text.
+ *
+ * `subscribe` is optional. Its listener tells markdown areas that a
+ * later `highlight()` call may return something new.
+ */
+export interface Highlighter {
+    highlight(code:string, lang:string):string|null;
+    subscribe?(listener:() => void):() => void;
+}
+
+let currentHighlighter:Highlighter|null = null
+const watchers = new Set<(highlighter:Highlighter|null) => void>()
+
+/**
+ * Install the one highlighter for the page (per process in Node).
+ * Pass `null` to uninstall it.
+ */
+export function useHighlighter (highlighter:Highlighter|null):void {
+    currentHighlighter = highlighter
+    for (const watcher of [...watchers]) watcher(highlighter)
+}
+
+/**
+ * Call `watcher` now with the installed highlighter, and again each time
+ * `useHighlighter` installs a new one. Returns a function that stops
+ * watching. Markdown areas use it to stay subscribed to the current
+ * highlighter only.
+ */
+export function watchHighlighter (
+    watcher:(highlighter:Highlighter|null) => void
+):() => void {
+    watchers.add(watcher)
+    watcher(currentHighlighter)
+    return () => { watchers.delete(watcher) }
+}
+
 function markerSpan (text:string):string {
     return `${spanOpen('md-marker')}${escapeHtml(text)}${SPAN_CLOSE}`
 }
@@ -77,8 +117,9 @@ export function renderPreview (value:string):string {
             ))
         }
 
-        parts.push(renderToken(tk, value))
-        cursor = span.end
+        const fence = renderHighlightedFence(tk, value)
+        parts.push(fence ? fence.html : renderToken(tk, value))
+        cursor = fence ? fence.end : span.end
     }
 
     if (cursor < value.length) {
@@ -86,6 +127,47 @@ export function renderPreview (value:string):string {
     }
 
     return parts.join('')
+}
+
+/**
+ * Render a fenced code block with the installed highlighter, or return
+ * `null` to render it as usual. Only a fence with an info string is
+ * highlighted, and `lang` is the first word of that string. The code is
+ * the lines between the fences, or the rest of the value when the block
+ * is not closed (an unclosed fence is always top level, so it runs to
+ * the end of the value).
+ */
+function renderHighlightedFence (
+    tk:Token,
+    value:string,
+):{ html:string; end:number }|null {
+    if (!currentHighlighter) return null
+    if (tk.kind !== 'fenced-code' || !tk.lang) return null
+    const lang = tk.lang.trim().split(/\s+/)[0]
+    if (!lang) return null
+
+    const [open, close] = tk.markers
+    const codeStart = Math.min(tk.text.start, value.length)
+    const codeEnd = close ? tk.text.end : value.length
+    const code = value.slice(codeStart, codeEnd)
+
+    const highlighted = currentHighlighter.highlight(code, lang)
+    if (highlighted === null) return null
+
+    const parts = [
+        markerSpan(value.slice(open.start, open.end)),
+        escapeHtml(value.slice(open.end, codeStart)),
+        highlighted,
+    ]
+    if (close) {
+        parts.push(escapeHtml(value.slice(codeEnd, close.start)))
+        parts.push(markerSpan(value.slice(close.start, close.end)))
+    }
+
+    return {
+        html: tokenSpan(KIND_CLASS['fenced-code'], parts.join('')),
+        end: close ? close.end : value.length,
+    }
 }
 
 function collectRanges (tk:Token):Range[] {

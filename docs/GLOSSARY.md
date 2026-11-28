@@ -46,6 +46,24 @@ _Avoid_: delimiter, syntax character, punctuation.
 which receives the token's formatting.
 _Avoid_: content, inner text.
 
+**Code highlighting** -- Coloring the token text of a fenced code block
+by the language named in its opening fence. It applies only to that
+token text, never to fence lines, inline code or indented code. It is
+separate from the live preview, which styles Markdown, not code. See
+[ADR-021](adr/ADR-021-pluggable-code-highlighter.md).
+_Avoid_: syntax highlighting (ambiguous with the live preview).
+
+**Highlighter** -- The one object installed for the page with
+`useHighlighter()`, which turns the token text of a fenced code block
+into HTML whose text is exactly that token text, or returns `null` to
+leave it plain.
+_Avoid_: syntax highlighter, colorizer.
+
+**Language loader** -- A function the page author gives the Prism
+adapter for one fence name, which dynamically imports that language's
+grammar. It runs the first time a block in that language appears.
+_Avoid_: grammar loader, language plugin.
+
 **Underline-bold** -- The token written `__text__`. The live preview
 shows it bold and underlined. This deviates from GFM, where it is only
 strong emphasis.

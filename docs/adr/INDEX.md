@@ -28,6 +28,7 @@ template-only scaffold decision, removed) is absent.
 | [ADR-018](ADR-018-host-is-the-textbox.md) | The host is the textbox | 2026-11-24 |
 | [ADR-019](ADR-019-textcontent-is-the-value.md) | The host's `textContent` is always the value | 2026-11-24 |
 | [ADR-020](ADR-020-keep-undefined-host-visible.md) | Keep the undefined host visible (partly supersedes ADR-006) | 2026-11-27 |
+| [ADR-021](ADR-021-pluggable-code-highlighter.md) | A pluggable code highlighter, with Prism as an opt-in adapter | 2026-11-27 |
 
 These describe `microtags` `^0.1.4`. That version is required, not
 incidental: 0.1.4 is the first version whose `setup()` skips

@@ -3,7 +3,12 @@ import {
     type StaticRenderFn,
     type StaticRenderPartsFn,
 } from 'microtags'
-import { renderPreview } from './live-preview.js'
+import {
+    renderPreview,
+    useHighlighter,
+    watchHighlighter,
+    type Highlighter,
+} from './live-preview.js'
 import { saveCaret, restoreCaret } from './selection.js'
 import { UndoHistory } from './history.js'
 
@@ -1065,16 +1070,39 @@ const MarkdownArea = define('markdown-area')
             },
         })
 
-        return () => {
+        // Follow the installed highlighter. A notification means a block
+        // may highlight differently now (e.g. its grammar arrived), so
+        // re-style. That changes no value: no history, events or validity.
+        let unsubscribeHighlighter:(() => void)|null = null
+        let firstHighlighter = true
+        const unwatchHighlighter = watchHighlighter(highlighter => {
+            unsubscribeHighlighter?.()
+            unsubscribeHighlighter = highlighter?.subscribe ?
+                highlighter.subscribe(scheduleRestyle) :
+                null
+            if (!firstHighlighter) scheduleRestyle()
+            firstHighlighter = false
+        })
+
+        // microtags runs cleanups registered here when the host is
+        // removed; it ignores a function returned from setup.
+        ctx.onCleanup(() => {
+            unwatchHighlighter()
+            unsubscribeHighlighter?.()
+            unsubscribeHighlighter = null
             if (rafId) cancelAnimationFrame(rafId)
-        }
+            rafId = 0
+            pendingRestyle = false
+        })
     })
 
 export {
     MarkdownArea,
+    useHighlighter,
 }
 
 export type {
+    Highlighter,
     StaticRenderFn,
     StaticRenderPartsFn,
 }

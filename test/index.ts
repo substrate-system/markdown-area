@@ -1,7 +1,12 @@
 import { test, GLOBAL_TEST_RUNNER } from '@substrate-system/tapzero'
 import { waitFor } from '@substrate-system/dom'
-import { MarkdownArea } from '../src/index.js'
+import {
+    MarkdownArea,
+    useHighlighter,
+    type Highlighter,
+} from '../src/index.js'
 import { UndoHistory } from '../src/history.js'
+import { prism } from '../src/prism.js'
 import 'microtags/render-support'
 import stylesheet from '../src/index.css'
 
@@ -6326,3 +6331,376 @@ test('documented server example hydrates into a form control',
         form.remove()
     }
 )
+
+// -- Code highlighting: re-style when a grammar arrives --
+
+const HL_VALUE = 'intro\n\n```js\nconst a = 1 < 2 && "x"\n```\n\nafter'
+
+/**
+ * A loader for the real Prism js grammar that waits until the test
+ * calls `release()` (or `fail()`, which rejects it instead).
+ */
+function gatedJsLoader ():{
+    loader:() => Promise<void>;
+    release:() => void;
+    fail:() => void;
+    calls:() => number;
+} {
+    let open!:() => void
+    let reject!:(err:Error) => void
+    const gate = new Promise<void>((resolve, rej) => {
+        open = resolve
+        reject = rej
+    })
+    let calls = 0
+    return {
+        loader: async () => {
+            calls++
+            await gate
+            await import('prismjs/components/prism-clike.js')
+            await import('prismjs/components/prism-javascript.js')
+        },
+        release: () => open(),
+        fail: () => reject(new Error('no grammar')),
+        calls: () => calls,
+    }
+}
+
+/** Count of elements in the code block's token text (not markers). */
+function codeElements (el:HTMLElement):number {
+    return el.querySelectorAll(
+        '.md-fenced-code *:not(.md-marker)'
+    ).length
+}
+
+function nextFrame ():Promise<void> {
+    return new Promise(resolve => requestAnimationFrame(() => resolve()))
+}
+
+test('a js block re-colors when its grammar arrives', async t => {
+    const gate = gatedJsLoader()
+    const hl = prism({ js: gate.loader })
+    useHighlighter(hl)
+
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="hl-arrive"></markdown-area>'
+    )
+    const el = await waitFor('#hl-arrive') as MdArea
+    el.value = HL_VALUE
+    await nextFrame()
+
+    t.equal(codeElements(el), 0, 'plain before the grammar loads')
+    t.equal(gate.calls(), 1, 'rendering started the load')
+
+    gate.release()
+    await hl.load('js')
+    await nextFrame()
+
+    t.ok(codeElements(el) > 0, 'highlighted after the grammar loads')
+
+    useHighlighter(null)
+    el.remove()
+})
+
+test('value and textContent stay exact while a grammar arrives',
+    async t => {
+        const gate = gatedJsLoader()
+        const hl = prism({ js: gate.loader })
+        useHighlighter(hl)
+
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="hl-exact"></markdown-area>'
+        )
+        const el = await waitFor('#hl-exact') as MdArea
+        el.value = HL_VALUE
+        await nextFrame()
+        t.equal(el.value, HL_VALUE, 'value before the grammar loads')
+        t.equal(el.textContent, HL_VALUE, 'textContent before')
+
+        gate.release()
+        await hl.load('js')
+        t.equal(el.value, HL_VALUE, 'value as the grammar arrives')
+        await nextFrame()
+
+        t.ok(codeElements(el) > 0, 'the block is highlighted')
+        t.equal(el.value, HL_VALUE, 'value after highlighting')
+        t.equal(el.textContent, HL_VALUE, 'textContent after')
+
+        useHighlighter(null)
+        el.remove()
+    })
+
+test('a grammar arriving keeps the selection in a focused area',
+    async t => {
+        const gate = gatedJsLoader()
+        const hl = prism({ js: gate.loader })
+        useHighlighter(hl)
+
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="hl-caret"></markdown-area>'
+        )
+        const el = await waitFor('#hl-caret') as MdArea
+        el.value = HL_VALUE
+        await nextFrame()
+        el.focus()
+        // "1 < 2" inside the code block
+        const start = HL_VALUE.indexOf('1 < 2')
+        el.setSelectionRange(start, start + 5)
+
+        gate.release()
+        await hl.load('js')
+        await nextFrame()
+
+        t.ok(codeElements(el) > 0, 'the block is highlighted')
+        t.equal(el.selectionStart, start, 'selectionStart unchanged')
+        t.equal(el.selectionEnd, start + 5, 'selectionEnd unchanged')
+
+        useHighlighter(null)
+        el.remove()
+    })
+
+test('a grammar arriving fires no input and adds no undo step',
+    async t => {
+        const gate = gatedJsLoader()
+        const hl = prism({ js: gate.loader })
+        useHighlighter(hl)
+
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="hl-undo"></markdown-area>'
+        )
+        const el = await waitFor('#hl-undo') as MdArea
+        el.value = HL_VALUE
+        await nextFrame()
+        el.focus()
+        el.setSelectionRange(HL_VALUE.length, HL_VALUE.length)
+        document.execCommand('insertText', false, '!')
+        t.equal(el.value, HL_VALUE + '!', 'the user typed')
+
+        let inputs = 0
+        let changes = 0
+        el.addEventListener('input', () => { inputs++ })
+        el.addEventListener('change', () => { changes++ })
+
+        gate.release()
+        await hl.load('js')
+        await nextFrame()
+
+        t.ok(codeElements(el) > 0, 'the block is highlighted')
+        t.equal(inputs, 0, 'no input event')
+        t.equal(changes, 0, 'no change event')
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, HL_VALUE, 'undo removes what the user typed')
+
+        useHighlighter(null)
+        el.remove()
+    })
+
+test('unlisted and failed languages stay plain and throw nothing',
+    async t => {
+        let errors = 0
+        const onError = () => { errors++ }
+        window.addEventListener('error', onError)
+        window.addEventListener('unhandledrejection', onError)
+
+        const gate = gatedJsLoader()
+        const hl = prism({ js: gate.loader })
+        useHighlighter(hl)
+
+        const python = '```python\nx = 1 < 2\n```\n'
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="hl-unlisted"></markdown-area>' +
+            '<markdown-area id="hl-failed"></markdown-area>'
+        )
+        const unlisted = await waitFor('#hl-unlisted') as MdArea
+        const failed = await waitFor('#hl-failed') as MdArea
+        unlisted.value = python
+        failed.value = HL_VALUE
+        await nextFrame()
+
+        gate.fail()
+        await hl.load('js')
+        await nextFrame()
+        await nextFrame()
+
+        t.equal(gate.calls(), 1, 'only the listed language loaded')
+        t.equal(codeElements(unlisted), 0, 'unlisted block is plain')
+        t.equal(codeElements(failed), 0, 'failed block is plain')
+        t.equal(unlisted.textContent, python, 'unlisted text exact')
+        t.equal(failed.textContent, HL_VALUE, 'failed text exact')
+        t.equal(errors, 0, 'nothing thrown')
+
+        window.removeEventListener('error', onError)
+        window.removeEventListener('unhandledrejection', onError)
+        useHighlighter(null)
+        unlisted.remove()
+        failed.remove()
+    })
+
+test('typing in a highlighted block keeps it highlighted',
+    async t => {
+        const gate = gatedJsLoader()
+        const hl = prism({ js: gate.loader })
+        gate.release()
+        await hl.load('js')
+        useHighlighter(hl)
+
+        const unclosed = 'text\n\n```js\nconst a = 1'
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="hl-type"></markdown-area>' +
+            '<markdown-area id="hl-type-open"></markdown-area>'
+        )
+        const closedEl = await waitFor('#hl-type') as MdArea
+        const openEl = await waitFor('#hl-type-open') as MdArea
+        closedEl.value = HL_VALUE
+        openEl.value = unclosed
+        await nextFrame()
+
+        const at = HL_VALUE.indexOf(' && "x"')
+        closedEl.focus()
+        closedEl.setSelectionRange(at, at)
+        document.execCommand('insertText', false, ' + b')
+        await nextFrame()
+
+        const closedValue = HL_VALUE.slice(0, at) + ' + b' +
+            HL_VALUE.slice(at)
+        t.ok(codeElements(closedEl) > 0, 'closed block highlighted')
+        t.equal(closedEl.value, closedValue, 'closed block value exact')
+        t.equal(
+            closedEl.textContent,
+            closedValue,
+            'closed block textContent exact'
+        )
+
+        openEl.focus()
+        openEl.setSelectionRange(unclosed.length, unclosed.length)
+        document.execCommand('insertText', false, ' < 2')
+        await nextFrame()
+
+        t.ok(codeElements(openEl) > 0, 'unclosed block highlighted')
+        t.equal(openEl.value, unclosed + ' < 2', 'unclosed value exact')
+        t.equal(
+            openEl.textContent,
+            unclosed + ' < 2',
+            'unclosed textContent exact'
+        )
+
+        useHighlighter(null)
+        closedEl.remove()
+        openEl.remove()
+    })
+
+test('a grammar arriving during IME composition waits for its end',
+    async t => {
+        const gate = gatedJsLoader()
+        const hl = prism({ js: gate.loader })
+        useHighlighter(hl)
+
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="hl-ime"></markdown-area>'
+        )
+        const el = await waitFor('#hl-ime') as MdArea
+        el.value = HL_VALUE
+        await nextFrame()
+        el.focus()
+        el.setSelectionRange(HL_VALUE.length, HL_VALUE.length)
+
+        el.dispatchEvent(
+            new CompositionEvent('compositionstart', { bubbles: true })
+        )
+        gate.release()
+        await hl.load('js')
+        await nextFrame()
+        t.equal(codeElements(el), 0, 'no re-style during composition')
+
+        el.dispatchEvent(
+            new CompositionEvent('compositionend', { bubbles: true })
+        )
+        await nextFrame()
+        t.ok(codeElements(el) > 0, 're-styled after composition ends')
+
+        document.execCommand('insertText', false, ' **b**')
+        await nextFrame()
+        t.ok(
+            el.querySelector('.md-strong'),
+            'later edits are still re-styled'
+        )
+        t.equal(el.value, HL_VALUE + ' **b**', 'value exact')
+
+        useHighlighter(null)
+        el.remove()
+    })
+
+test('a removed area is not re-styled when a grammar arrives',
+    async t => {
+        const gate = gatedJsLoader()
+        const hl = prism({ js: gate.loader })
+        useHighlighter(hl)
+
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="hl-removed"></markdown-area>'
+        )
+        const el = await waitFor('#hl-removed') as MdArea
+        el.value = HL_VALUE
+        await nextFrame()
+        el.remove()
+
+        gate.release()
+        await hl.load('js')
+        await nextFrame()
+
+        t.equal(codeElements(el), 0, 'removed area stays plain')
+
+        useHighlighter(null)
+    })
+
+test('areas follow the installed highlighter only', async t => {
+    const live:Set<() => void>[] = []
+    function counting ():Highlighter {
+        const listeners = new Set<() => void>()
+        live.push(listeners)
+        return {
+            highlight: () => null,
+            subscribe (listener) {
+                listeners.add(listener)
+                return () => { listeners.delete(listener) }
+            },
+        }
+    }
+
+    // Earlier tests leave areas connected, and they subscribe too, so
+    // count relative to them.
+    const first = counting()
+    useHighlighter(first)
+    const others = live[0].size
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="hl-follow"></markdown-area>'
+    )
+    const el = await waitFor('#hl-follow') as MdArea
+    t.equal(live[0].size, others + 1, 'subscribed to the first')
+
+    const second = counting()
+    useHighlighter(second)
+    t.equal(live[0].size, 0, 'unsubscribed from the first')
+    t.equal(live[1].size, others + 1, 'subscribed to the second')
+
+    useHighlighter(null)
+    t.equal(live[1].size, 0, 'unsubscribed after uninstall')
+
+    useHighlighter(second)
+    el.remove()
+    // teardown runs a microtask after removal
+    await Promise.resolve()
+    await Promise.resolve()
+    t.equal(live[1].size, others, 'unsubscribed after removal')
+    useHighlighter(null)
+})
