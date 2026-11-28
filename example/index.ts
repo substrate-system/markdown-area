@@ -24,15 +24,6 @@ type MarkdownAreaElement = HTMLElement & {
     ):void;
 }
 
-function byId<T extends HTMLElement> (id:string):T {
-    return document.getElementById(id) as T
-}
-
-function showFormData (form:HTMLFormElement, out:HTMLElement):void {
-    const entries = [...new FormData(form).entries()]
-    out.textContent = JSON.stringify(entries, null, 2)
-}
-
 /**
  * Basic use: read the value and log native events.
  */
@@ -159,3 +150,12 @@ await Promise.race([
 ])
 
 document.documentElement.classList.remove('reduce-fouce')
+
+function byId<T extends HTMLElement> (id:string):T {
+    return document.getElementById(id) as T
+}
+
+function showFormData (form:HTMLFormElement, out:HTMLElement):void {
+    const entries = [...new FormData(form).entries()]
+    out.textContent = JSON.stringify(entries, null, 2)
+}
