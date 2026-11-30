@@ -698,6 +698,10 @@ the public API and change only in a major version.
 Blocks contain their inline tokens, and container blocks nest, so
 `.md-blockquote .md-strong` matches bold text in a quote.
 
+Headings are bold at the same size as the rest of the text. To size
+them, target the level classes, for example
+`markdown-area .md-h1 { font-size: 1.5em; }`.
+
 Style them with ordinary CSS. Do not change the size of characters
 with `display`, `content` or generated text: the value is the text you
 see, and anything that adds or hides characters breaks caret

@@ -1,17 +1,5 @@
 import { tokenize, type Token, type Range } from './tokenizer.js'
 
-function escapeHtml (text:string):string {
-    return text
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-}
-
-function spanOpen (cls:string):string {
-    return `<span class="${cls}">`
-}
-
 const SPAN_CLOSE = '</span>'
 
 /**
@@ -99,6 +87,13 @@ function tokenSpanRange (tk:Token):Range {
     }
 }
 
+/**
+ * Wrap the markdown source in styled spans for the live preview,
+ * keeping the text itself unchanged.
+ *
+ * @param value The markdown source (the host's value).
+ * @returns HTML whose text content equals `value`.
+ */
 export function renderPreview (value:string):string {
     const tokens = tokenize(value)
     if (tokens.length === 0) {
@@ -335,10 +330,20 @@ function renderRegionWithChildren (
     }
 
     if (cursor < regionEnd) {
-        parts.push(escapeHtml(
-            value.slice(cursor, regionEnd)
-        ))
+        parts.push(escapeHtml(value.slice(cursor, regionEnd)))
     }
 
     return parts.join('')
+}
+
+function escapeHtml (text:string):string {
+    return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+}
+
+function spanOpen (cls:string):string {
+    return `<span class="${cls}">`
 }

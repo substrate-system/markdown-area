@@ -1,8 +1,5 @@
-import {
-    define,
-    type StaticRenderFn,
-    type StaticRenderPartsFn,
-} from 'microtags'
+import { define } from 'microtags'
+import type { StaticRenderFn, StaticRenderPartsFn } from 'microtags'
 import {
     renderPreview,
     useHighlighter,
@@ -12,43 +9,13 @@ import {
 import { saveCaret, restoreCaret } from './selection.js'
 import { UndoHistory } from './history.js'
 
-function normalizeAndTrim (value:string):string {
-    return value
-        .replace(/\r\n/g, '\n')
-        .replace(/\r/g, '\n')
-        .replace(/^\n/, '')
-}
+export { useHighlighter }
 
-function extractDefault (host:HTMLElement):string {
-    const textarea = host.querySelector('textarea')
-
-    if (
-        textarea instanceof HTMLElement &&
-        'defaultValue' in textarea
-    ) {
-        const value =
-            (textarea as HTMLTextAreaElement).defaultValue
-        textarea.remove()
-        return normalizeAndTrim(value)
-    }
-
-    const text = host.textContent ?? ''
-    return normalizeAndTrim(text)
-}
-
-function applyPreview (host:HTMLElement, value:string):void {
-    const caret = saveCaret(host)
-    host.innerHTML = renderPreview(value)
-    if (caret) restoreCaret(host, caret)
-}
-
-const MarkdownArea = define('markdown-area')
+export const MarkdownArea = define('markdown-area')
     .formAssociated()
     .render((ctx) => {
         if (ctx.children) {
-            return renderPreview(
-                normalizeAndTrim(ctx.children)
-            )
+            return renderPreview(normalizeAndTrim(ctx.children))
         }
         return ''
     })
@@ -1095,11 +1062,6 @@ const MarkdownArea = define('markdown-area')
         })
     })
 
-export {
-    MarkdownArea,
-    useHighlighter,
-}
-
 export type {
     Highlighter,
     StaticRenderFn,
@@ -1110,4 +1072,34 @@ declare global {
     interface HTMLElementTagNameMap {
         'markdown-area':InstanceType<typeof MarkdownArea>
     }
+}
+
+function normalizeAndTrim (value:string):string {
+    return value
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n')
+        .replace(/^\n/, '')
+}
+
+function extractDefault (host:HTMLElement):string {
+    const textarea = host.querySelector('textarea')
+
+    if (
+        textarea instanceof HTMLElement &&
+        'defaultValue' in textarea
+    ) {
+        const value =
+            (textarea as HTMLTextAreaElement).defaultValue
+        textarea.remove()
+        return normalizeAndTrim(value)
+    }
+
+    const text = host.textContent ?? ''
+    return normalizeAndTrim(text)
+}
+
+function applyPreview (host:HTMLElement, value:string):void {
+    const caret = saveCaret(host)
+    host.innerHTML = renderPreview(value)
+    if (caret) restoreCaret(host, caret)
 }

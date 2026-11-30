@@ -46,18 +46,6 @@ markdown-area {
         font-weight: bold;
     }
 
-    & .md-heading.md-h1 {
-        font-size: 1.5em;
-    }
-
-    & .md-heading.md-h2 {
-        font-size: 1.3em;
-    }
-
-    & .md-heading.md-h3 {
-        font-size: 1.15em;
-    }
-
     & .md-fenced-code {
         font-family: monospace;
         background: var(--md-code-bg);

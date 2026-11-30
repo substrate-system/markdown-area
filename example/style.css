@@ -33,6 +33,16 @@ section {
     & pre:empty {
         display: none;
     }
+
+    & .output {
+        padding: 0 1rem;
+        border: 1px solid var(--gray-300);
+        overflow-wrap: anywhere;
+    }
+
+    & .output:empty {
+        display: none;
+    }
 }
 
 form {
@@ -66,7 +76,6 @@ textarea {
 markdown-area:user-invalid {
     border-color: var(--error);
 }
-
 /* Fenced code is one tinted block, not a background per line */
 markdown-area .md-fenced-code {
     display: block;

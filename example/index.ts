@@ -5,6 +5,7 @@ import 'prismjs/themes/prism.css'
 import 'microtags/render-support'
 import { MarkdownArea, useHighlighter } from '../src/index.js'
 import { prism } from '../src/prism.js'
+import { Marked } from 'marked'
 
 if (import.meta.env.DEV || import.meta.env.MODE !== 'production') {
     localStorage.setItem('DEBUG', 'markdown-area')
@@ -68,7 +69,33 @@ type MarkdownAreaElement = HTMLElement&{
  */
 const basic = byId<MarkdownAreaElement>('basic-area')
 const basicValue = byId('basic-value')
+const basicOutput = byId('basic-output')
 const basicLog = byId('basic-log')
+
+/**
+ * Renders the value as HTML. Raw HTML in the Markdown is shown as
+ * text, so typing a tag cannot inject markup into the page.
+ */
+const outputMarked = new Marked({
+    gfm:true,
+    renderer:{
+        html ({ text }) {
+            return escapeHtml(text)
+        }
+    }
+})
+
+function renderOutput ():void {
+    basicOutput.innerHTML = outputMarked.parse(basic.value, { async:false })
+}
+
+function escapeHtml (text:string):string {
+    return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+}
 
 function logEvent (ev:Event):void {
     const item = document.createElement('li')
@@ -81,6 +108,7 @@ function logEvent (ev:Event):void {
 
 basic.addEventListener('input', ev => {
     basicValue.textContent = basic.value
+    renderOutput()
     logEvent(ev)
 })
 basic.addEventListener('change', logEvent)
