@@ -1,10 +1,6 @@
 markdown-area {
-    --md-marker-color: color-mix(
-        in srgb, currentColor 40%, transparent
-    );
-    --md-code-bg: color-mix(
-        in srgb, currentColor 8%, transparent
-    );
+    --md-marker-color: color-mix(in srgb, currentcolor 40%, transparent);
+    --md-code-bg: color-mix(in srgb, currentcolor 8%, transparent);
     --md-link-color: LinkText;
 
     display: block;

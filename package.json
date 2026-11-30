@@ -31,6 +31,7 @@
   ],
   "scripts": {
     "lint": "eslint \"./**/*.{ts,js}\"",
+    "stylelint": "stylelint src/*.css",
     "test:browser": "esbuild ./test/index.ts --bundle --loader:.css=text | tapout -t 60000",
     "test:tokenizer": "npx esbuild ./test/tokenizer.ts --bundle --format=cjs --platform=node --loader:.css=empty | node -",
     "test:live-preview": "npx esbuild ./test/live-preview.ts --bundle --format=cjs --platform=node --loader:.css=empty | node -",
