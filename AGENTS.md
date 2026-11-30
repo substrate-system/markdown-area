@@ -388,3 +388,24 @@ class names are the semver-covered styling API.
 ### Install
 
 Use `npm ci --prefer-offline --no-audit --no-fund` in worktrees.
+
+### Preact and props set before setup
+
+Preact sets props on a new element before inserting it, so before
+setup runs, and writes an attribute when `name in dom` is false.
+`value` and `defaultValue` therefore also have accessors on
+`MarkdownArea.prototype`: a value set before setup is held in a
+`WeakMap` and taken by setup (`takeEarlyProps`). The accessors setup
+defines on the host shadow them afterwards.
+
+The component's `input` listener is registered in the capture phase.
+On the target, capture listeners run before bubble listeners, so
+`stopImmediatePropagation()` also stops a listener (such as Preact's
+`onInput`) added before setup ran.
+
+`src/index.ts` imports `microtags/render-support`. Without it an
+empty host throws in `connectedCallback`, because microtags calls the
+render link for empty hosts (ADR-010).
+
+`test/preact.ts` is its own browser suite (`test:preact`). It must not
+import `microtags/render-support`, so it runs like a Preact SPA.

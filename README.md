@@ -48,6 +48,7 @@ never outputs HTML.
 - [Markdown dialect](#markdown-dialect)
   * [Underline-bold](#underline-bold)
 - [Server rendering](#server-rendering)
+- [Preact](#preact)
 - [Code highlighting](#code-highlighting)
   * [The Prism adapter](#the-prism-adapter)
   * [Load ahead of time](#load-ahead-of-time)
@@ -481,6 +482,37 @@ Server-rendered markup is not a form field until the script runs. If
 the form must work without JavaScript, write a
 [fallback textarea](#the-fallback-textarea) instead of calling
 `render()`.
+
+## Preact
+
+The element works in a Preact app as a plain tag. Bind it the way you
+would bind a `<textarea>`: pass `value` (or `defaultValue`) as a prop
+and read `event.target.value` in `onInput`.
+
+```ts
+import { html } from 'htm/preact'
+import { useState } from 'preact/hooks'
+import '@substrate-system/markdown-area'
+
+function Editor () {
+    const [text, setText] = useState('Hello **world**')
+
+    return html`<markdown-area
+        name="body"
+        placeholder="Write some Markdown"
+        value=${text}
+        onInput=${ev => setText(ev.target.value)}
+    />`
+}
+```
+
+Pass the starting text as `value` or `defaultValue`, not as children.
+The element replaces its own children with the styled preview, so
+Preact loses track of them: a later change to the children is ignored
+or adds stray nodes to the editor.
+
+`readonly`, `disabled`, `required`, `placeholder`, `maxlength` and the
+other [attributes](#attributes) can be passed as props.
 
 ## Code highlighting
 

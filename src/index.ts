@@ -1,3 +1,7 @@
+// An empty host calls the render link when it connects (ADR-010), and
+// the link throws unless render-support is loaded. Load it here so a
+// page that imports only this module works.
+import 'microtags/render-support'
 import { define } from 'microtags'
 import type { StaticRenderFn, StaticRenderPartsFn } from 'microtags'
 import {
@@ -56,17 +60,23 @@ export const MarkdownArea = define('markdown-area')
             )
         }
 
-        const storedDefault = extractDefault(host)
+        // `value` or `defaultValue` set before setup, for example by a
+        // framework that sets props before inserting the element.
+        const early = takeEarlyProps(host)
+        // Always extract, so a fallback textarea is removed.
+        const fromChildren = extractDefault(host)
+        const storedDefault = early.defaultValue ?? fromChildren
+        const initial = early.value ?? storedDefault
 
-        let valueAtFocus = storedDefault
-        let lastHostText = storedDefault
+        let valueAtFocus = initial
+        let lastHostText = initial
         let _defaultValue = storedDefault
         let dispatching = false
         let composing = false
         let rafId = 0
         let pendingRestyle = false
 
-        applyPreview(host, storedDefault)
+        applyPreview(host, initial)
 
         function getSelection ():{
             start:number; end:number;
@@ -80,7 +90,7 @@ export const MarkdownArea = define('markdown-area')
         }
 
         const history = new UndoHistory({
-            value:storedDefault,
+            value:initial,
             selStart:0,
             selEnd:0,
         })
@@ -454,6 +464,9 @@ export const MarkdownArea = define('markdown-area')
             }
         })
 
+        // Capture phase: on the target, capture listeners run before
+        // bubble listeners, so this runs first even when a page (or
+        // Preact's `onInput`) added its listener before setup ran.
         host.addEventListener('input', (e) => {
             if (dispatching) return
             e.stopImmediatePropagation()
@@ -502,7 +515,7 @@ export const MarkdownArea = define('markdown-area')
             )
             dispatching = false
             scheduleRestyle()
-        })
+        }, { capture:true })
 
         function isInFencedCode (
             value:string,
@@ -1061,6 +1074,50 @@ export const MarkdownArea = define('markdown-area')
             pendingRestyle = false
         })
     })
+
+interface EarlyProps {
+    value?:string;
+    defaultValue?:string;
+}
+
+const earlyProps = new WeakMap<HTMLElement, EarlyProps>()
+
+/**
+ * Setup defines `value` and `defaultValue` on each host, but only when
+ * the host connects. Preact (and other renderers) set props on a new
+ * element before inserting it, and they write an attribute instead when
+ * the element has no property by that name. These prototype accessors
+ * make the properties exist from creation; values set before setup are
+ * held here and applied by setup. The accessors setup defines on the
+ * host shadow these from then on.
+ */
+for (const key of ['value', 'defaultValue'] as const) {
+    Object.defineProperty(MarkdownArea.prototype, key, {
+        get (this:HTMLElement):string {
+            const early = earlyProps.get(this)
+            const fallback = early?.defaultValue ??
+                normalizeAndTrim(this.textContent ?? '')
+            // As with <textarea>, the value follows the default until
+            // the value itself is set.
+            return key === 'value' ?
+                (early?.value ?? fallback) :
+                fallback
+        },
+        set (this:HTMLElement, v:string) {
+            const early = earlyProps.get(this) ?? {}
+            early[key] = normalizeAndTrim(String(v))
+            earlyProps.set(this, early)
+        },
+        configurable:true,
+        enumerable:true,
+    })
+}
+
+function takeEarlyProps (host:HTMLElement):EarlyProps {
+    const early = earlyProps.get(host) ?? {}
+    earlyProps.delete(host)
+    return early
+}
 
 export type {
     Highlighter,
