@@ -1,6 +1,6 @@
 {
   "name": "@substrate-system/markdown-area",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "textarea, but for markdown",
   "type": "module",
   "exports": {
@@ -55,7 +55,7 @@
     "start": "vite",
     "toc": "markdown-toc --maxdepth 3 -i README.md",
     "preversion": "npm run lint && stylelint src/*.css",
-    "version": "npm run toc && auto-changelog -p --template keepachangelog --breaking-pattern 'BREAKING CHANGE:' && git add CHANGELOG.md README.md",
+    "version": "npm run toc && git add README.md",
     "postversion": "git push --follow-tags && npm publish",
     "prepublishOnly": "npm run build"
   },
@@ -75,7 +75,6 @@
     "@substrate-system/tapout": "^0.0.37",
     "@substrate-system/tapzero": "^0.10.18",
     "@types/prismjs": "^1.26.6",
-    "auto-changelog": "^2.4.0",
     "browserslist": "^4.28.1",
     "esbuild": "^0.28.2",
     "eslint": "^10.16.0",

@@ -9,8 +9,8 @@
 [![license](https://img.shields.io/badge/license-Big_Time-blue?style=flat-square)](LICENSE)
 
 
-Web component for Markdown input, `markdown-area`. Like the `textarea` HTML
-element, but redesigned for Markdown as input.
+Web component for Markdown input. Like the `textarea` HTML element,
+but redesigned for Markdown.
 
 As you type, the value is shown as a live preview: headings are
 larger, emphasis is italic, strong emphasis is bold, code is in a code
@@ -62,15 +62,15 @@ never outputs HTML.
   * [Avoid a flash of undefined content](#avoid-a-flash-of-undefined-content)
 - [Pre-built files](#pre-built-files)
 - [Develop](#develop)
+- [Test](#test)
+  * [Bombadil](#bombadil)
+  * [Hegel](#hegel)
 
 <!-- tocstop -->
 
 </details>
 
 ## Install
-
-This package installs as an npm module and works in any module
-loader or bundler:
 
 ```sh
 npm i -S @substrate-system/markdown-area
@@ -83,8 +83,7 @@ is the first version with `contenteditable="plaintext-only"`, which
 the editing surface depends on.
 
 Mobile browsers (iOS Safari, Android Chrome) are expected to work but
-have not been verified yet. See
-[docs/manual-testing.md](docs/manual-testing.md).
+have not been verified yet.
 
 The element also works inside a shadow root, in another document such
 as an iframe's, and after it is adopted from one document into another.
@@ -505,7 +504,7 @@ written here renders the same way in any GFM renderer. It recognizes:
   and bare URLs)
 * images (`![alt](url)`), shown as styled text: the picture is never
   loaded
-* HTML comments (`<!--more-->`, `<!-- toc -->`), dimmed as markers
+* HTML comments (`<!--more-->`, `<!-- \toc -->`), dimmed as markers
 * ATX headings (`#` to `######`)
 * thematic breaks
 * fenced code blocks, with the language label shown, and the code
