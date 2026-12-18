@@ -20,7 +20,7 @@ export default defineConfig({
         },
     },
     server: {
-        port: 4444,
+        port: 6789,
         host: true,
         open: true,
     },

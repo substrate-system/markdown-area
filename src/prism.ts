@@ -27,6 +27,28 @@ Prism.manual = true
 ;(globalThis as { Prism?:typeof PrismType }).Prism = Prism
 
 /**
+ * Report a listener's error without stopping the caller. Node has no
+ * `reportError`, and rethrowing there would exit the process.
+ */
+function report (error:unknown):void {
+    if (typeof reportError === 'function') {
+        reportError(error)
+    } else {
+        console.error(error)
+    }
+}
+
+// Sticky, so each matches only at `lastIndex`. A `<` or `&` that neither
+// matches is unclosed, and is a character of the text.
+const TAG = /<[a-z/!](?:"[^"]*"|'[^']*'|[^"'<>])*>/iy
+const ENTITY = /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/iy
+
+function matchAt (pattern:RegExp, text:string, index:number):string|null {
+    pattern.lastIndex = index
+    return pattern.exec(text)?.[0] ?? null
+}
+
+/**
  * Prism's `encode` turns every U+00A0 into a plain space, so its HTML
  * text would differ from `code` (ADR-019). Put each one back: the HTML
  * text maps 1:1 onto `code`, counting an entity (`&amp;`, `&lt;`) as one
@@ -39,22 +61,34 @@ function restoreNbsp (html:string, code:string):string {
     let i = 0
     while (i < html.length) {
         const ch = html[i]
-        if (ch === '<') {
-            const end = html.indexOf('>', i) + 1
-            out += html.slice(i, end)
-            i = end
-        } else if (ch === '&') {
-            const end = html.indexOf(';', i) + 1
-            out += html.slice(i, end)
-            i = end
-            pos++
+        const tag = ch === '<' ? matchAt(TAG, html, i) : null
+        if (tag) {
+            out += tag
+            i += tag.length
+            continue
+        }
+        const entity = ch === '&' ? matchAt(ENTITY, html, i) : null
+        if (entity) {
+            out += entity
+            i += entity.length
         } else {
             out += (ch === ' ' && code[pos] === '\u00a0') ? '\u00a0' : ch
             i++
-            pos++
         }
+        pos++
     }
     return out
+}
+
+/**
+ * Whether `name` is a registered grammar. `Prism.languages` also answers
+ * for inherited names (`constructor`) and holds its own helper functions
+ * (`extend`). A grammar registered before this loader ran counts, because
+ * a module that was already imported does not register it again.
+ */
+function hasGrammar (name:string):boolean {
+    if (!Object.hasOwn(Prism.languages, name)) return false
+    return typeof Prism.languages[name] === 'object'
 }
 
 /**
@@ -78,13 +112,21 @@ export function prism (
             .filter(name => languages[name] === loader)
         const ready:string[] = []
         for (const name of names) {
-            const available = ok && !!Prism.languages[name]
+            const available = ok && hasGrammar(name)
             status.set(name, available ? 'ready' : 'failed')
             if (available) ready.push(name)
         }
         // once per language that became available
         for (const _name of ready) {
-            for (const listener of [...listeners]) listener()
+            for (const listener of [...listeners]) {
+                // an earlier listener may have removed this one
+                if (!listeners.has(listener)) continue
+                try {
+                    listener()
+                } catch (err) {
+                    report(err)
+                }
+            }
         }
     }
 

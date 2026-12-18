@@ -22,6 +22,11 @@
     "declarationDir": "dist",
     "declarationMap": true
   },
+  "exclude": [
+    "test/_orig",
+    "test/_cmp.ts",
+    "test/_min.ts"
+  ],
   "include": [
     "example",
     "src/**/*",

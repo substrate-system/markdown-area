@@ -16,6 +16,19 @@ Single-context layout. See `docs/agents/domain.md`.
 
 ## Development notes
 
+### Fault reports
+
+Every report is back in `faults/` and closed (b308065 had removed the
+directory; `git show b308065^:faults/<name>.md` has the originals).
+A Status reads `fixed at <short sha>` and names its regression test. The
+sha must be an ancestor of the branch it is merged into: a merge that
+rewrites a ticket branch's commits leaves its reports naming commits
+that are not there, so check with `git merge-base --is-ancestor`.
+
+A Hegel property found failing now is a new fault: write a report for it
+rather than an `(excluding ...)` filter. The combined machine has no
+known-defect mask.
+
 ### Browser test isolation
 
 All browser tests share one `document`. Each test must create its host
@@ -27,7 +40,28 @@ with a unique `id`, wait for it with `waitFor('#id')`, and call
 The host is the contenteditable, so the browser's own `input` events
 fire on the host. The `input` listener must call
 `stopImmediatePropagation()` on the original event and re-dispatch a
-new `Event('input')`. A `dispatching` flag guards against recursion.
+new `Event('input')`, always through `emitInput()`. A `dispatching`
+flag guards against recursion. It lets through only events with an
+`inputType`: a page listener's `execCommand` fires the browser's own
+while the element's event is dispatched, and must be committed. Test
+with `'inputType' in e`, as `instanceof` fails across realms.
+
+A delete that changes nothing (Backspace in an empty host removes only
+the line end) is not an edit. `commitInput()` compares with
+`shownText`, not `lastHostText`, which stays at a composition's start.
+Only deletes are compared: typing over a selection with the same text
+still fires `input`, as on a textarea.
+
+### The `change` event
+
+`change` follows Chromium's textarea: `emitInput()` counts as a user
+edit and saves the value before the first one (`editBase`, taken from
+`quietValue`); a user edit that brings the value back clears it. Every
+other path that changes the text (value setter, `setRangeText`, reset,
+restore, an adopted foreign write) is a script write and must call
+`scriptWrote()`, which moves `quietValue` only while no user edit is
+pending. Blur fires `change` when `editBase` is set and differs. Test
+it against a real `<textarea>` given the same steps, not a hand table.
 
 ### Testing constraints
 
@@ -40,9 +74,13 @@ new `Event('input')`. A `dispatching` flag guards against recursion.
   Use that for observable behavior the stylesheet drives (sizing,
   scrolling), never to assert specific CSS. Visual look still needs
   manual review.
-- `document.execCommand('insertText', false, '\n')` may add a trailing
-  newline in some browsers; test with `includes()` rather than strict
-  equality for multi-line insertion.
+- `document.execCommand('insertText')` on a focused host lands exactly
+  (see "Script edits through execCommand"), so tests can assert multi-line
+  inserts with strict equality.
+
+- Bugs at the edge of a preview span often need the span to be
+  `display: block`, as `example/style.css` makes `.md-fenced-code`.
+  Without that style the same test can pass on broken code.
 
 ### Form association through microtags
 
@@ -53,24 +91,178 @@ callbacks. Set the form value with `internals.setFormValue()` after
 every change to keep FormData in sync. Pass `null` to exclude an
 unnamed host.
 
-The disabled callback fires on initial connection when the host or
-an ancestor fieldset is disabled. Track the disabled flag in a
-closure variable so the readonly observer can read it.
+The disabled callback reports only changes, and microtags drops one
+that fires before setup (a host made by script with `disabled`, then
+inserted). Setup reads `host.matches(':disabled')`, keeps the flag in a
+closure variable, and calls `updateEditable()`, which also removes a
+`contenteditable` left by an earlier setup.
 
-The `readonly` attribute is not part of the form lifecycle --
-observe it with a `MutationObserver` and share an `updateEditable()`
-function between the disabled callback and the observer.
+`readonly`, `required`, `minlength`, `maxlength` and `name` must apply
+in the task that writes them (`name` syncs the form value), so a
+MutationObserver is too late. They are declared with `withProps` only to
+make them observed attributes, and setup follows them with `ctx.effect`,
+which runs inside `attributeChangedCallback`. `SYNC_ATTRIBUTES` in
+`src/index.ts` lists them again to delete the accessors microtags adds:
+with one, a framework sets a property instead of writing the attribute.
+Add a new one to both places. `withProps` must come before
+`.formAssociated()` (its type drops `internals`), and the class is cast
+back to a type with no props, or `render()` requires them.
+
+The server `render` statics use `renderRecord`, whose `m` is empty, so
+these declared props are never written as attributes. Keep it that way:
+a `false` written as `readonly="false"` locks the host.
+
+### Public element type
+
+`MarkdownAreaElement` in `src/index.ts` is written by hand; nothing
+ties it to the members that setup defines on the host. Change it, the
+README's Properties and Methods tables, and `test/types.ts` together.
+
+`test/types.ts` is checked by `npm run test:types` and never run. A
+new member needs a use there, and a new restriction (read-only, a
+narrower parameter) needs a `// @ts-expect-error` line.
+
 ### Undo history module
 
 `src/history.ts` is a pure module with no DOM dependency. It owns the
 undo/redo stack and grouping logic. `src/index.ts` calls it on each
 input and on undo/redo shortcuts.
 
-`document.execCommand('insertText')` does NOT fire `beforeinput` in
-the tapout/Chromium test runner. Do not rely on `beforeinput` to
-capture pre-input selection. Instead, detect caret movement by
-comparing the new value's insertion point against the previous
-entry's cursor position.
+`UndoHistory.push(entry, kind, before)` takes the selection from
+before the edit: a `before` that differs from the current entry's
+selection is a caret move, and a new group stores `before` on the entry
+it leaves, so undo restores it. An entry keeps that apart from its own
+post-edit caret, which redo restores; never write one over the other.
+Without `before`, caret movement is inferred from the values: a value
+that grew or shrank must be an insertion, backspace or forward delete
+possible at the previous entry's caret. A same-length replacement is
+not read as a move.
+
+A committed IME composition is one step. While `composing`,
+`commitInput()` pushes nothing and sets `compositionEdited`;
+`commitComposition()` pushes once, on `compositionend` or when the
+composition is abandoned, with the selection from `compositionstart` as
+`before`. Until then the history lacks the composed text, so undo, redo
+and the formatting shortcuts are cancelled and do nothing. A new path
+that pushes history or moves it must also wait for the composition.
+
+A push of the current entry's value is not an edit and changes nothing,
+redo stack included. The current entry can differ from the host's value
+(`setRangeText()` pushes nothing). The history copies every entry and
+selection it is given and returns, so never rely on object identity. A
+clock that steps back ends the typing group.
+
+For typed input, `before` is the host's stored `selection` in
+`src/index.ts` (see "Selection API and formatting").
+`document.execCommand('insertText')` does NOT fire `beforeinput` in the
+tapout/Chromium test runner, so it is tracked on `selectionchange` and
+only refined on `beforeinput`. Any new path that commits an edit and
+places the caret must call `rememberSelection()`, and a script caret
+move goes through `setSelection()`: `selectionchange` is queued, so the
+next edit can come first. A caret the browser moved (a native
+`userEdit`, `selectFromTo`) is still seen only after a task, so a test
+waits one before the next `userEdit`.
+
+The maxlength cut (`limitEdit()`, called by `commitInput()`) reads the
+same selection to find what an edit replaced. Where the new value is the
+old one with that selection replaced by text ending at the caret, the cut
+takes exactly that text. Do not widen it to a surrogate pair boundary: a
+deletion can join two lone halves of the existing text into a pair, and a
+delete with no selection is never cut. A test against a
+`<textarea>` that skips the wait can see the host keep text the textarea
+drops (typing over a selection when nothing fits). Real typing fires
+`beforeinput` first and agrees.
+
+A `'typing'` edit that replaces a selection or inserts more than one
+grapheme (`Intl.Segmenter`) is pushed like `'other'`: its own step,
+and the next typed character starts another. A single emoji is one
+grapheme, so typed input groups with it unless it replaces a selection.
+
+The execCommand handler is stricter: every script edit is pushed as
+`'other'`, even a one-character insert, so it never merges with typing.
+Real keyboard input does not go through the handler and follows the
+grapheme rule.
+
+`undo()` and `redo()` end the typing group, so the next typed character
+starts a new step instead of overwriting the entry the history landed on.
+
+A `beforeinput` `historyUndo` or `historyRedo` moves the history once
+per task and direction, as WebKit sends several for one native undo.
+Every one is cancelled, and a locked host ignores them. A test or
+state machine that dispatches them must wait a task between two of the
+same kind. Undo and redo write the host only through
+`applyHistoryEntry()`, which also syncs the form value and validity.
+
+### Script edits through execCommand
+
+`src/script-edit.ts` wraps `Document.prototype.execCommand` on the first
+setup (ADR-025). When the focused element is a host, that host's
+handler runs the command. Chromium turns a multi-line `insertText` into
+one edit and one `input` event per line and per newline, and adds a
+trailing newline at the end of the value. While the command runs, the
+host's `input` listener only sets `scriptChanged`. Afterwards the handler
+rebuilds the value from the selection before the call and the command's
+text argument, writes it through `applyPreview()` if the DOM differs,
+and calls `commitInput()` once. `commitInput()` is the shared body of
+the `input` listener: maxlength, form value, validity, history, one
+re-dispatched `input`. This runs in a `finally`, so a command that
+throws after editing is still committed. It runs during a composition
+too, as the raw command loses the newlines.
+
+Chromium refuses an `execCommand` nested in another one and logs a
+warning, which crashes tapout. To test a page listener that runs one
+after typing, set the text and dispatch an `InputEvent` instead of
+using `userEdit`.
+
+The rebuild follows a textarea, not the raw offsets: the inserted text's
+line endings are normalized on their own before splicing (a final CR does
+not join a following LF), and a selection end inside a grapheme cluster
+moves to the end of it (`characterEnd()`). A `delete` whose ends then meet
+is the browser's Backspace, so it is not rebuilt. History still gets the
+raw selection, so undo restores what the page had selected. Where the
+deletion joins two lone halves, `insertionPoint()` follows Chromium:
+text whose first line is empty or holds a space or tab goes after the
+pair, other text between the halves. Measure a real textarea before
+changing these rules.
+
+`document.execCommand` in a test is therefore a page's edit, not a
+keystroke. To test typing (undo grouping), use `userEdit` in
+`test/index.ts`, the original `execCommand` taken before the wrapper is
+installed. A native keystroke after a final newline lands before that
+newline; the handler's rebuild hides this for script inserts.
+
+After a browser edit the DOM can hold nodes a render never writes, and
+the selection can sit on an element: deleting the text after a final
+newline leaves `<br>` with the caret at `(host, 1)`. There the offset
+counts child nodes, so `saveCaret()` converts it to characters. Do not
+read a selection offset as a character offset without checking that its
+node is a Text node.
+
+A host in a shadow root is not
+`document.activeElement`, so the wrapper checks each registered host
+against its own root's `activeElement`, then each shadow host above it
+(this works for closed roots).
+
+A host can move into another document (a same-origin iframe). Each
+realm has its own `Document.prototype`, so `routeScriptEdits(doc)` wraps
+that realm's `execCommand` once; setup calls it, and so does the host's
+`focus` listener (`followDocument()`), which also moves the
+`selectionchange` listener. A same-task move keeps the setup and
+microtags has no adoption hook, so focus is the only place that sees
+it. Tell DOM nodes apart with `nodeType` (`isText()`, `isElement()` in
+`src/selection.ts`), never `instanceof`: an iframe's nodes fail
+`instanceof Text` against the main window, and a render write is then
+skipped as "already matches". In a test, type in an iframe with the
+main realm's original `execCommand` called on the iframe document.
+
+Test for a shadow root with `isShadowRoot()` (`src/selection.ts`), not
+`'host' in root`: a link, a form with a `host` field and a document with
+an element named `host` all have that property.
+
+Read the selection only through `saveCaret()`. In a shadow root
+`getRangeAt()` moves a selection the browser made out to the shadow host,
+while one set by script reads back intact, so a test of a shadow host
+must place the caret with `userEdit` too.
 
 `UndoHistory.groupTimeout` is a static property that controls the
 idle-break threshold (default 500ms). Tests set it to 20ms to avoid
@@ -79,6 +271,20 @@ long waits. Keep test `setTimeout` values above the groupTimeout.
 `crossesBoundary` uses `prev.selStart` to locate characters inserted
 at the cursor, not `next.slice(prev.length)`. Mid-string insertions
 place characters at the cursor position, not at the end of the string.
+
+### Running one Hegel property
+
+A whole Hegel browser suite is slow while other properties in it fail.
+To run a few, bundle a scratch entry that imports the suite module (and
+what its `*.entry.ts` imports), filters `GLOBAL_TEST_RUNNER.tests` by
+`name`, and sets `window.testsFinished` in `onFinish`. Check the TAP
+plan: a filter that matches nothing still passes (`1..0`).
+
+tapzero filters by itself, by a regular expression on test names
+(`TAPZERO_NAME_PATTERN`), and fails a run where it matches nothing. In
+Node, set the environment variable. In a browser bundle, put a line
+setting `localStorage.TAPZERO_NAME_PATTERN` in front of the bundle;
+this works for `test/index.ts` too.
 
 ### Browser test timeout budget
 
@@ -105,15 +311,29 @@ Because the host IS the textbox (ADR-018), `aria-*` attributes,
 re-styling -- `innerHTML` replaces children, not host attributes.
 
 The `placeholder` attribute is synced to `internals.ariaPlaceholder`
-via the same MutationObserver that handles `readonly`. The CSS
+via a MutationObserver. The CSS
 `:empty::before { content: attr(placeholder) }` displays it.
+`required` is synced to `internals.ariaRequired` by its effect; the
+`required` attribute alone does not expose a custom element as required.
+`readonly` is synced to `internals.ariaReadOnly` in
+`updateEditable()`.
+
+`internals` is private. A browser test reads it by wrapping
+`HTMLElement.prototype.attachInternals` while its host is created
+(`hostWithInternals` in `test/index.ts`).
 
 Readonly hosts need explicit `tabindex="0"` because removing
 `contenteditable` removes native focusability. Disabled hosts must
 NOT get a tabindex. The `updateEditable()` function handles both.
 It only adds a tabindex when the host has none, and only removes one
 it added itself (`ownTabindex`) -- an author-written tabindex is
-never touched.
+never touched. Once the page writes or removes `tabindex`, the
+attribute is the page's: a `MutationObserver` on `tabindex` clears
+`ownTabindex`, and the add and remove functions take its pending
+records first and drop the record of their own write. Teardown removes
+the element's own tabindex and the next setup adds it again, so a
+tabindex that setup finds is the page's. No observer may watch a torn
+down host (the Hegel leak probes count them).
 
 ### Module seams
 
@@ -137,6 +357,124 @@ with a trailing newline (e.g. when followed by more content). The
 close fence detection must skip empty trailing lines when looking for
 the close fence line.
 
+Lex through `lex()` in `src/bounded-lex.ts`, not `Lexer.lex()`. It
+passes a `Tokenizer` subclass that skips a quadratic `marked` rule only
+where it cannot match (emphasis with no closer in reach, a setext
+heading inside a list item, the email lookahead with no `@`), so tokens
+must equal `marked`'s. `test/live-preview.ts` checks that with a seeded
+comparison; rerun it with many more cases after a `marked` upgrade or a
+change to a bound. A bound must not read the rest of the string per
+token (`includes`, `endsWith`): that is quadratic too, and `exec` counts
+do not show it. Ask the whole source once in `lex()` instead.
+
+### Blocks and segments
+
+`tokenizeBlocks` and `renderSegments` split the work by top-level block;
+`tokenize` and `renderPreview` are their concatenations. A segment's
+`start`/`end` are offsets in the value as given, but token offsets (and
+`Block.tokenStart`) count a CRLF as one character. `renderBlock` in
+`src/live-preview.ts` maps them to the given string (`rawOffsets()`)
+before it cuts anything; new code there must not slice `value` with an
+unmapped token offset.
+
+A segment's markup does not always hold exactly the text of its range.
+An indented code token takes the newline after its block. Code that
+maps segments to DOM positions must not assume `textContent` length
+equals `end - start`.
+
+The plain-text safety net (ADR-027): `renderBlock` compares the text of
+its markup (`markupText()` in `src/markup-text.ts`, no DOM) with the
+value from where the markup started to where it stopped, in the value's
+own offsets, and renders that slice escaped if they differ. So CRLF
+offsets and a token past its block do not trip it. `markupText()` gives
+`null` where it cannot be sure of the parser (an unknown named
+reference, `&#0;`, a raw text element), which counts as a mismatch.
+It runs on every block, so it must stay linear: find the next `<` and
+`&` once each, not again from every character (escaped text is all
+`&lt;`).
+The net hides mapping bugs from every "rendered text equals the value"
+test, browser Hegel suites included. The token-range properties in
+`test/hegel/tokenizer.ts` and `test/hegel/fences.ts`, which check
+tokens directly, are the oracle for mapping bugs. The differential test
+in `test/live-preview.ts` fails if a segment with tokens falls back.
+
+At the end of its input `marked` trims the trailing whitespace of a
+list or HTML block and adds a newline (`- a ` has the raw `- a\n`).
+`locate()` in `src/tokenizer.ts` finds such a block by its text before
+that whitespace; never skip a block that `indexOf(raw)` misses. A
+token's width must come from its own `raw`, never from a fixed prefix
+(`# `, `- `): an empty heading or item has no space after its marker.
+A reference link (`[x]`, `[x][y]`) has no `](`; its brackets pair up
+like an image's alt text (`altEnd()`).
+
+### Incremental tokenize and render
+
+`retokenizeBlocks(previousValue, previousBlocks, value)` in
+`src/tokenizer.ts` returns the blocks of `value`, of which the first
+`head` and last `tail` are the old ones (the tail shifted) and were not
+lexed. `rerenderSegments` in `src/live-preview.ts` keeps their markup, so
+only the lexed blocks are rendered and highlighted (ADR-024). The full
+render is the oracle: both must give exactly what `renderSegments` does.
+
+The boundary rules (cases in `test/live-preview.ts`):
+
+- Start at least one block before the edit, then go back to offset 0 or
+  to a block that follows a blank-line block and starts with a
+  non-whitespace character (indented or NBSP lines can join a list
+  above).
+- A blank-line block holds a whole blank line. `marked` can also make a
+  `space` block of the whitespace that ends a non-blank line.
+- Blank means `[ \t\n]` only here. An NBSP is text to `marked` except
+  in its list rule.
+- End after a lookahead block that is not all whitespace (`trim`, NBSP
+  included). `marked` splits trailing blank lines off a list or HTML
+  block at the end of its input.
+- The lexed block and the old one must match, the slice must end on a
+  line boundary (a block can end mid-line), and no setext underline may
+  follow before the next blank line (it can reach back over several
+  blocks).
+- After three misses the step doubles, so an edit that reaches the end
+  stays linear.
+
+A full lex happens with no previous blocks, or when either value has
+`]:` (a possible reference definition), an empty list item (`marked`
+decides where it ends from text far below), a `#word` line with a
+setext underline (`processHeading` reads it as ATX, so its inline tokens
+can be found anywhere later), or `<a ` (`marked` carries `inLink` across
+blocks until `</a>`, which turns off bare URL autolinks). A value with a CR is lexed incrementally
+but rendered in full.
+
+A change to `marked` or to block processing can need a new rule. The
+differential test in `test/live-preview.ts` is seeded and short; raise
+its case count and seeds in a scratch copy to hunt for gaps. Its values
+must mostly stay clear of the full-lex cases, or it tests nothing. A new
+rule needs its trigger common enough there that the test fails with the
+rule disabled.
+
+### Nesting cap and lexer throws
+
+`MAX_NESTING` (100) in `src/bounded-lex.ts` caps how deep `marked`
+recurses (ADR-027). Lists and quotes share one count: past it, the rest
+of the containing list item or quote becomes one `too-deep` token, so it
+has no tokens and renders as plain text. Emphasis and strikethrough
+share another: past it, their markers are plain text. A new recursive
+`marked` rule needs the same guard.
+
+`marked` also throws on a few malformed inputs (to make it throw in a
+test, use `'- : \n    > 1. \na|'`). `lexSource()` in `src/tokenizer.ts`
+then lexes each run between blank lines alone, and a run that still
+throws is one plain block. Every block of such a value has the shape
+`unlexed`, and neither the incremental lex nor the Enter probe reuses
+them. Deep nesting does not make `marked` throw.
+
+### Splitting inline tokens from `raw`
+
+The text of a link or image can hold `](` (a nested link or image, a
+code span, an escape), so the first `](` in `raw` is not always the end
+of it. `altEnd()` pairs brackets for images. The link branches still
+take the first `](`, so a linked image (`[![alt](a.png)](b)`) splits
+early.
+
 ### Block tokens and container mapping
 
 Block tokens (heading, thematic-break, fenced-code, blockquote,
@@ -145,16 +483,42 @@ list-item, task-list-item) carry optional fields: `depth`, `lang`,
 
 Container blocks (blockquotes, list items) strip their prefixes
 (`> `, `- `, `1. `, continuation indent) before tokenizing children.
-Child offsets are mapped back to the original value using a line-by-line
-prefix map (`buildLineMap` / `mapStrippedOffset`), never by substring
-search. This is per ADR-014. The stripped text is `block.text` for
+`processContainer` reads the blocks inside as a value of their own, then
+maps every range to the containing value through a line map
+(`buildLineMap` / `mapStrippedOffset`), so each level of nesting maps
+once. This is per ADR-014. The stripped text is `block.text` for
 blockquotes and `item.text` for list items.
+
+A line map aligns each stripped line with its original line character by
+character from the end: `marked` expands tabs (up to four spaces), adds
+indentation and trims, so a prefix length alone can be negative.
+
+`marked` does not keep `text` and the inner blocks' `raw` consistent for
+quotes inside quotes (lazy lines, tabs): lines can be stripped twice,
+garbled or added. So in `processContainer` an inner quote or list is
+skipped unless each line of its `raw` ends the same line of the
+container, and is aligned from `raw` when `text` does not hold it. An
+inline search is cut off at its block's end. A renderer test on a few
+fixed values does not find these; compare the text of `renderPreview`
+with the value over many random container prefixes and tabs.
 
 Task list checkbox markers (`[x] `, `[ ] `) are found in the item's
 original `raw`, not in the stripped `text` -- marked strips them from
 the text property.
 
 Setext headings are excluded by checking `block.raw.startsWith('#')`.
+
+`childStarts()` gives each block its start in the stripped text, so a
+repeated one does not map onto the first copy. A checkbox takes no
+line.
+
+A comment over a line break takes in the container prefixes of its
+later lines. A blockquote splits the comment's marker around its own
+markers (`cutFromComments`), so it can have several; a list indent is
+not a marker and stays inside. An inline token's text range does run
+over the prefixes, and the renderer draws the parent's markers inside
+it. Images over a line break have a text range and get no token in a
+container.
 
 ### Live preview rendering of block tokens
 
@@ -163,19 +527,160 @@ children are interleaved using an event-based approach
 (`renderRegionWithChildren`). Children are rendered recursively,
 supporting nested containers (e.g., blockquote within blockquote,
 nested lists).
+A quote has a marker and a child on every line, so never test each
+marker against each child: find the ones that overlap a range with
+`indexRanges()` / `overlapping()` (or `withoutAll()`), or a long quote
+renders in quadratic time. `test/live-preview.ts` counts array work for
+this. A child that runs over lines holds the container's
+prefixes, so those markers are passed down and drawn inside it. A token
+range therefore can contain a parent's marker; its own markers do not
+overlap it.
 
 ### Live preview re-styling
 
-Re-styling replaces the host's `innerHTML` with span markup from
-`renderPreview()`. This destroys the browser's DOM state, so caret
-position must be saved/restored by character offset (via
-`src/selection.ts`). Re-styling is batched to `requestAnimationFrame`
-and suppressed during IME composition.
+Re-styling replaces the changed blocks of the host with the span markup
+of `renderSegments()`. A write destroys nodes, so caret position must be
+saved/restored by character offset (via `src/selection.ts`). Re-styling
+is batched to `requestAnimationFrame` and suppressed during IME
+composition.
+
+A selection has a direction: `saveCaret()` records `backward` and
+`restoreCaret()` rebuilds it with `setBaseAndExtent`. Pass the whole
+saved state back; a copy of only `start` and `end` comes back forward.
+Do not restore with `addRange`, which has no direction.
 
 Any code path that changes the host's displayed text must call
-`applyPreview()`, not set `host.textContent` directly. Direct
-assignment destroys the preview spans. This includes form lifecycle
-callbacks (reset, restore) and the value setter.
+`applyPreview()`, the per-host function inside setup in `src/index.ts`
+and the only writer of the host's children. Do not set
+`host.textContent` or `host.innerHTML` elsewhere. This includes form
+lifecycle callbacks (reset, restore), the value setter, undo/redo and
+list edits. A path that needs a particular selection calls
+`applyPreview()` and then `restoreCaret()`.
+
+`restoreCaret()` sets the selection, which focuses an editable host. To
+put back a caret that was saved from the host around a write, use
+`keepCaret()`: it keeps the offsets and leaves focus where it is. A
+re-style can run after the user has moved to another control. On an
+unfocused host `keepCaret()` cannot keep a backward direction, as
+`setBaseAndExtent()` and `extend()` both focus the host.
+
+`serializeNodes()` in `src/serialize.ts` (needs a DOM) turns host
+nodes back into `renderPreview()`'s format, sharing its escaping. Do
+not compare with `innerHTML`, which escapes differently. Browser tests
+check `serializeNodes(el.childNodes) === renderPreview(el.value)`
+after an edit; a change to the markup format must change both.
+Highlighter output is not normalized: Prism leaves `>` and `"`
+unescaped, so a highlighted block does not string-match the serializer.
+
+Each host caches the value and segments it last rendered, and
+`patchHost()` in `src/patch.ts` diffs that against the new segments
+(ADR-023). The cache describes the DOM only while every write goes
+through `applyPreview()`. A highlighter install or notification clears
+it, so the next re-style covers the whole host.
+
+The diff keeps an unchanged prefix (same range and markup) and suffix
+(same markup, range shifted by the change in length). The segments
+between are the dirty range. Three rules widen or place it:
+
+- DOM offsets come from the text length of the segments' markup, not
+  from their value ranges, because the two can differ (see Blocks and
+  segments). The length is that of the parsed markup: a highlighter's
+  output can hold `>` in an attribute or an astral numeric entity, so
+  never measure markup with string operations. `patchHost()` keeps the
+  lengths per render and parses only changed segments. The end is measured from the back of the host, so it holds
+  whether the DOM has the old text or the new.
+- A `MutationObserver` (`watchEdits()`) records what the browser or page
+  changed since the last render, and those nodes join the dirty range.
+  Without it, an edit that leaves the markup equal (pasting the same
+  text over a span, replacing `textContent` then resetting) would keep
+  the broken nodes.
+- Both ends must lie between top-level nodes or inside a top-level Text
+  node (`findBoundary()` in `src/selection.ts`). An end inside an
+  element takes in the neighbouring segment. This is why a deletion
+  never leaves an emptied span.
+
+The range is written only if it does not already match (ADR-022). An
+empty Text node serializes to nothing, so a range that holds one never
+matches: Chromium leaves one when `execCommand('insertText', false, '')`
+empties the host. Otherwise `applyPreview()` cannot be relied on to reset the selection or to
+replace nodes. The markup is parsed in a `<template>` and serialized
+for that comparison. The serializer must keep writing every attribute,
+or a highlighter change that only touches `style` or `data-*` would be
+skipped.
+
+The HTML parser does not keep every character: it drops U+0000 from
+text and reads `&#0;` as U+FFFD. `parseMarkup()` in `src/patch.ts`
+parses with a stand-in for U+0000 and puts it back, so parse segment
+markup only through it. The server render is exempt.
+
+Patching leaves neighbouring Text nodes unmerged, so do not assume a
+run of plain text is one node.
+
+A randomized test comparing the DOM with `renderPreview()` should still
+check that the render keeps the value's text first and skip a value it
+does not, so a new render gap fails one property, not all of them.
+
+### Foreign DOM writes
+
+A page's own write to the host's children is adopted by
+`adoptForeignWrite()` in `src/index.ts`: its own undo step, no `input`
+event. It tells a write apart by `committed`, the host text as of the
+element's last edit. `applyPreview()` and `commitInput()` set it; a new
+path that lets the text change must set it too, or its edit is adopted
+as a second step.
+
+`watchEdits()` posts a task, and the re-style frame, `beforeinput` and
+`keydown` adopt as well. A page can write and then act before that task,
+so the members that read or edit the text call `adoptBeforeUse()` first;
+a new one must too. Never adopt from a microtask or the observer
+callback itself: with real input, microtasks run between a page's
+listeners and the element's `input` handler (React listens in capture at
+its root), so typing would be read as a foreign write and escape the
+`maxlength` cut. Script-driven tests cannot reproduce this.
+
+### IME composition
+
+While `composing` is set, the element's own paths must not write the
+host's children or selection: check it again inside a queued callback,
+not only when queuing. The maxlength cut waits for the end, so
+`lastHostText` stays at the text the composition started on and no
+over-limit value is pushed to history.
+
+`compositionend` may never come. `endComposition()` also runs on blur
+and when the host is disabled or made readonly. A new way to lose focus
+or editability must call it.
+
+In a test, `userEdit` between synthetic `compositionstart` and
+`compositionend` stands in for the IME's update. In a Hegel model, a
+composition lives only on a focused, editable host. The
+`compositionend` handler can write (the maxlength cut), so a test that
+records writes during a composition stops before dispatching it.
+
+### Line end `<br>`
+
+After setup, the host's last child is a `<br>`, the line end, for every
+value including the empty one (ADR-026). It gives a final newline a line
+to draw, so Chromium neither doubles an Enter at the end nor drops a
+final newline when the empty last line is typed on. It has no text, so
+`value === textContent` holds.
+
+- It is outside every segment. `applyPreview()` adds it after patching,
+  `patchHost()` ends its range before it (`contentEnd()` in
+  `src/selection.ts`), and `findPosition()` puts a caret at the end of a
+  value that ends in `\n` before it.
+- Typing on the last line removes it. `commitInput()` restores it at
+  once through `edits.quietly()`, because the next key can come before
+  the re-style. Any new path that lets the browser edit must do the
+  same.
+- An empty host does not match `:empty`. `syncEmpty()` sets the custom
+  state `empty`, and the placeholder rule is
+  `:is(:empty, :state(empty))::before`.
+- Tests that walk the host's children use `contentNodes(el)` and
+  `innerBreaks(el)` in `test/index.ts`, never `el.childNodes` or
+  `el.lastChild` directly.
+- It works per block. An author style that makes a span a block (the
+  demo's `.md-fenced-code`) ends a block inside the span, and an Enter
+  at the end of that span still doubles (ticket 05).
 
 ### Code highlighter seam
 
@@ -186,12 +691,32 @@ so every test that installs one must call `useHighlighter(null)` before
 it ends. `renderPreview` calls it only for fenced code with an info
 string, passing the first word of `tk.lang` (the tokenizer keeps the
 whole info string).
+A throw from `highlight()` counts as `null`; any new call of it must
+catch too, or one bad grammar stops every re-style.
 
-The tokenizer's `text` range for an UNCLOSED fence stops one character
-short of the end of the value. The highlight path computes its own
-range (to `value.length` when there is no close marker) instead of
-changing the tokenizer, and only when `highlight()` returns non-null,
-so output with no highlighter stays byte-identical.
+The highlighter is given the value at the fence token's `text` range.
+For an unclosed fence (one marker) that range runs to the end of the
+block, so to the end of the value. `processCode` in `src/tokenizer.ts`
+decides what closes a fence by `marked`'s rule (same character, at
+least as long as the opening, then only spaces or tabs), and must keep
+matching it: a line of code read as a closing fence ends the span early.
+It also handles indented code, a `fenced-code` token with no markers whose
+`text` is the whole block, the newline after it included when `marked`
+puts it in `raw`. Do not assume `markers[0]` exists. Token offsets count
+a CRLF as one character, so this range is short for CRLF values, like all
+other markup.
+The highlighter gets the code with LF line ends, and `restoreLineEnds()`
+puts the value's own back into the text of the returned HTML.
+
+A fenced block in a list item or blockquote is a child token
+(`processNestedCode`), with `lines`: the code, one range per line, without
+the container prefixes (a list indent is not a marker, so the text range
+alone cannot give the code). The highlighter gets those lines joined with
+LF, and `replaceNewlines()` puts each line end and the next line's prefix
+(the ancestors' markers drawn as markers) in place of each newline of the
+returned HTML. So prefixes can sit inside a highlighter's span. Indented
+code in a container gets no token. A new range on `Token` must be mapped
+in `mapToken()` and `rawToken()` too.
 
 Each markdown area follows the installed highlighter through
 `watchHighlighter()` (internal to `src/live-preview.ts`, not re-exported):
@@ -200,6 +725,13 @@ drops the old subscription when `useHighlighter` installs another, and
 unsubscribes on teardown. A notification re-styles through
 `scheduleRestyle` -> `applyPreview`, so it inherits caret restore and IME
 deferral and pushes no history and fires no events.
+
+A notification skips a watcher removed earlier in the same round, and
+reports a watcher's throw with `reportError` (a microtask rethrow where
+Node lacks it) instead of stopping. A watcher whose first call throws is
+not registered. To test a reported error, replace `reportError` and
+restore it: tapout's own `error` listener runs before any the test adds,
+even with `preventDefault()`, and fails the run.
 
 Many browser tests leave hosts connected, and every connected host
 subscribes too. A test that counts subscribers must count relative to
@@ -211,6 +743,40 @@ microtags IGNORES a function returned from `.setup()`. Register teardown
 with `ctx.onCleanup(fn)`. It runs one microtask after the host is
 removed (so a same-tick re-insert keeps its setup); tests that check
 teardown must `await` a couple of microtasks after `el.remove()`.
+
+The setup body runs inside `runSetup()` in `src/index.ts`. It registers
+the release of each listener, observer and watcher through `onRelease`
+right after creating it, not in one cleanup at the end, so a setup that
+throws partway releases what it made. `runSetup()` then removes
+`contenteditable` and the members setup defined on the host
+(`HOST_MEMBERS`; add a new one there), reports the error with
+`reportError` instead of throwing, and runs setup again at the next
+highlighter change. Effects from a failed run stay with microtags but
+read no signal. Anything setup takes from the host or a WeakMap (early
+props, `wasSetUp`) must be given back by a release while `complete` is
+false. To fail a setup in a test, install a highlighter whose
+`subscribe` throws, and replace `reportError` for the test.
+
+Teardown aborts the setup's signal (`listeners`), which removes its
+listeners, and disconnects the `placeholder`, `watchEdits()` and
+`tabindexWrites` observers. It also records the default reader in
+`wasSetUp`, along with the `UndoHistory` instance and a reader for the
+custom validity message (kept across reinsertion, as on a textarea).
+State the next setup must keep goes there too. Setup reuses that
+history when its current value matches the host text and ends the open
+typing group. The disconnected `value` setter still clears that same
+history. A test of that must assign the current value: a different one
+fails the text match anyway.
+
+The match is on text alone, so a write that changes the text without
+touching history (`setRangeText`) makes the next re-insertion start a
+new history.
+
+Teardown also cancels the pending re-style and drops what `watchEdits()`
+saw, so it drops the render cache (`rendered`) too: a browser edit made in
+the frame of the removal is in no record, and the next write (a `value`
+set while disconnected, or the next setup) must patch the whole host.
+Whatever drops `watchEdits()` records without a render must do the same.
 
 ### Prism adapter and the global `Prism`
 
@@ -241,6 +807,27 @@ adapter re-inserts them after highlighting by walking the HTML (tags
 skipped, an entity counts as one character). Any new adapter must check
 its library for similar normalization of the input text.
 
+A name is ready only when it is an own key of `Prism.languages` holding
+an object: the object also answers for `Object.prototype` names and holds
+its own helper functions. Do not require the key to be new after the
+loader, since an already imported grammar module does not register again.
+
+`restoreNbsp` must advance on any HTML, so a `<` or `&` that does not
+start a whole tag or entity is one character of text. A listener error
+goes to `reportError`, or to `console.error` in Node.
+### Build and `dist/`
+
+`dist/` must hold one instance of each module per format and variant,
+because `live-preview` holds the installed highlighter. `build-esm:min`
+uses `--splitting`, so `dist/*.min.js` import hashed `chunk-*` files.
+`scripts/build-cjs.mjs` keeps sibling imports as `.cjs` requires and
+bundles `marked`, which is ESM-only. Its `--min` pass converts the
+minified ESM output, so it runs after `build-esm:min`.
+
+`npm run test:dist` (`test/dist.ts`) builds, then loads every exports
+target in a fresh Node process, with `require(esm)` off for `require`.
+A new runtime dependency must load that way or be bundled.
+
 ### Demo and README loaders stay in sync
 
 `example/index.ts` installs the Prism adapter with the same language
@@ -253,9 +840,19 @@ inserting text containing `\n` that way can drop the newlines.
 ### Server render with microtags
 
 `MarkdownArea.render({}, { children: 'markdown text' })` passes the
-default value through the `children` option. The render callback
-receives it as `ctx.children`. The render function calls
-`renderPreview()` to produce the same span markup the browser would.
+default value through the `children` option. `renderRecord` in
+`src/index.ts` turns it into the same span markup the browser would.
+
+Do not add `.render()` to the builder, or a `renderParts` static that a
+host's `constructor` can reach: microtags would fill a blank host with
+its output and drop a whitespace-only default (ADR-010, ADR-017). Setup
+runs inside `.setup()` for hosts already in the page, so module constants
+that setup reads must be declared above the builder chain.
+
+One leading newline is dropped from markup, once. Server markup whose
+text still starts with a newline begins with the `TRIMMED_MARK` comment,
+and `readText()` then drops nothing. A fallback textarea's
+`defaultValue` is never trimmed; the parser did that.
 
 ### Adding new Node test suites
 
@@ -270,6 +867,15 @@ Do not write tests that assert README or other documentation text.
 Validate documented examples by exercising the same calls through the
 public API in `test/index.ts` (browser) or `test/ssr.ts` (Node).
 
+### Property suites are not on `wip`
+
+`test/prop/` and its `npm run prop:*` scripts exist only on
+`proptest-discovery`, which must never be merged into `wip`. A change to
+them cannot go on a branch cut from `wip`. Commit it on a branch cut
+from `proptest-discovery` (merge `wip` into that one), then
+fast-forward `proptest-discovery` to it from the worktree that has it
+checked out.
+
 ### Constraint validation
 
 `updateValidity()` runs after every value change (input, value setter,
@@ -277,8 +883,8 @@ reset, restore) and after constraint attribute mutations. It uses
 `internals.setValidity()` with the host as the validation anchor.
 Priority order: customError, valueMissing, tooShort, tooLong.
 
-The MutationObserver watches `required`, `minlength`, `maxlength`,
-and `readonly` attributes to recompute validity on attribute changes.
+Effects on the `required`, `minlength` and `maxlength` attributes
+recompute validity as they are written.
 
 Maxlength enforcement on user input is in the `input` handler, not
 `beforeinput` -- the handler checks the new textContent against the
@@ -299,13 +905,78 @@ APIs that trigger `console.error`. The test file registers a
 `window.testsFinished = true` to bypass this. Keep this callback
 when adding tests.
 
+### Hegel browser suites
+
+`npm run test:hegel:browser` runs every suite; the header of each
+`test/hegel/*.entry.ts` names the command for one suite. They run
+through tapout on port 8123, so run one at a time, never beside
+`test:browser` or `test:preact` (the port-clearing note below applies).
+They stay out of `npm test`; run them on their own, for example before a
+release.
+
+- `build-browser.mjs` inlines Hegel's wasm, as tapout serves only the
+  bundle. Pipe it into `scripts/tapout.mjs`, like the other browser
+  suites, so a run waits for port 8123. Always pass `-t`, so a long silent shrink is not taken for the
+  end of the run.
+- tapout fails a run on a `console.error`, a page error, or console text
+  holding `Error:`, `Failed` or `FAIL`, and it crashes on any console
+  warning. A suite must not provoke one (`addRange()` on a detached
+  range warns).
+- tapout's page ends a run at the first `window` error, even a cancelled
+  one, so the bundle runs the suite in an iframe. `preventDefault()` on
+  an injected fault's `error` event is enough there. Do not load a suite
+  straight into tapout's page.
+
+A Hegel rule rejected (`assume`) after it edited the DOM still has the
+invariants checked, so put the host back to the model before rejecting.
+
+### Prevented keydowns
+
+The host `keydown` listener returns first thing when `defaultPrevented`
+is set, so a capture-phase widget can own a key. Keep any new keyboard
+behavior below that guard. A synthetic `KeyboardEvent` needs
+`cancelable:true`, or `preventDefault()` does nothing in a test.
+
 ### List continuation and exit
 
 The Enter handler in `src/index.ts` intercepts Enter (without
-Ctrl/Meta) to continue or exit lists. It uses regex matching on
-the current line from the caret position. Priority: task list,
-ordered list, unordered list. Fenced code blocks are detected by
-tracking opening/closing fence pairs before the cursor.
+Ctrl/Meta) to continue or exit lists. `listEnter()` in
+`src/list-enter.ts` decides, and `marked` is the judge: a loose regex
+(a bullet or 1-9 digits, then a space or tab) only gates the lex. The
+caret line must be the first line of a `marked` item, the next marker
+comes from that item (a task box only when `marked` says task, so a
+bare `- [ ] ` continues as `- `), and the edit is taken only if it adds
+exactly one item next to it, or removes an item `marked` reads as
+empty. Anything else is left to the browser. It lexes the same bounded
+window as the fence probe (`localWindow()` in `src/tokenizer.ts`), but
+that window is chosen for the value before the edit: a new item can
+take in the lines under it, and a selection can break a fence. So when
+the edited window's last block differs from the old one, it lexes the
+whole value. `test/tokenizer.ts` compares windows with the full lex.
+After a paragraph an empty new item reads as a setext underline, so
+Enter just after the marker of such an item does nothing. Whether the
+caret is in fenced code is `inFencedCode()` in `src/tokenizer.ts`: it
+puts a private-use character at the caret and asks `marked` whether a
+fenced `code` token holds it, so a fence inside a list item or
+blockquote counts and an indented (4+ spaces) fence-like line does
+not. A mark in front of a line's `>` or list indent takes the line out
+of its container, so `probeFence` asks again just after that prefix
+(for an empty line, behind the next line's indent). A position outside
+the value is in no fence. Do not go back to matching fence lines by
+hand or from the tokenizer's tokens: it gives fenced code in containers
+only where it can map the block, and indented code there not at all.
+
+Enter checks for a list continuation before probing for a fence. The
+probe uses the last render's block boundaries, refreshed incrementally
+when the host text has changed. It restarts at the same safe boundary
+as the incremental tokenizer and stops after a nonblank lookahead
+block on a line boundary. Without usable cached blocks it lexes the
+whole document.
+
+`inFencedCodeFull()` is the oracle for the bounded probe
+(`src/fence-probe.ts`, `src/fence-window.ts`). The differential test in
+`test/tokenizer.ts` separates values with blank lines, so it does not
+notice a stale block list; that has its own case.
 
 List edits are applied directly (not via `execCommand`): the value
 is rebuilt, innerHTML set via `renderPreview`, caret restored, and
@@ -314,13 +985,10 @@ undo group). The `dispatching` flag and manual `input` event
 dispatch follow the same pattern as `applyHistoryEntry`.
 
 `applyListEdit` stores the post-edit caret (`newPos`) in its own
-history entry, like every other push, and calls
-`history.updateCurrentSel()` with the pre-edit selection so
-the *previous* entry carries the selection that was active before
-the edit -- that is what `undo()` restores. Without `updateCurrentSel`,
-undo would restore the selection stored when the prior entry was
-created (e.g. 0,0 after a `value=` reset), not the user's actual
-pre-edit selection.
+history entry, like every other push, and passes the pre-edit selection
+to `history.push()` as `before`. Without it, undo would restore the
+caret of the prior entry (e.g. 0,0 after a `value=` reset), not the
+user's actual pre-edit selection.
 
 Do not add a flag that makes `scheduleRestyle()` return early without
 also guaranteeing it gets cleared -- a stuck flag silently stops all
@@ -328,13 +996,20 @@ later re-styling. `preventDefault()` on the Enter keydown is enough to
 stop the browser inserting its own newline; dispatched keydown events in
 tests have no default action at all.
 
-The Enter handler reads the whole line: text before the caret decides
-the list marker, text after the selection (to the next `\n`) decides
-whether the item is empty. Lines that GFM reads as thematic breaks
-(`* * *`, `- - -`) are not list items. Any Enter during IME
-composition (`isComposing`, the `composing` flag, keyCode 229) is
-left to the browser. To simulate a caret position in tests, set
-`value`, `focus()`, then `setSelectionRange()` before dispatching.
+The Enter handler reads the whole line: the item `marked` reads there
+decides the next marker, and the text after the marker, before the
+caret and after the selection (to the next `\n`), decides whether an
+empty item is ended. Lines `marked` reads as thematic breaks
+(`* * *`, `- - -`) or indented code are not list items. Any Enter
+during IME composition (`isComposing`, the `composing` flag, keyCode
+229) is left to the browser. To simulate a caret position in tests,
+set `value`, `focus()`, then `setSelectionRange()` before dispatching.
+
+The combined Hegel machine predicts each Enter with `enterExpected()`
+in `test/hegel/machine.ts`, which asks `marked` over the whole value
+through `test/hegel/_lists.ts`, as the list Enter properties in
+`test/hegel/commands.ts` do. Change it with the Enter rule, or the
+machine fails.
 
 ### Browser test tapout timeout
 
@@ -342,12 +1017,27 @@ With many tests, the 15-second default tapout timeout is
 insufficient. The package.json `test:browser` script uses
 `-t 60000`. If tests are added, verify this is enough.
 
+`test:browser` and `test:preact` pipe the bundle into
+`scripts/tapout.mjs`, not into tapout. It waits while something answers
+on port 8123 (up to 30 minutes), runs tapout with the same arguments,
+and runs it again only if tapout died on `listen EADDRINUSE`, before
+any test ran. A test failure is never run again. Pipe any other bundle
+into it the same way to wait for the port instead of failing.
+
 ### Port 8123 conflicts
 
 Port 8123 is used by the tapout test runner. External tools
 (Playwright-based MCP plugins, other Claude sessions) can hold or
-interfere with this port. Kill processes on the port before running
-browser tests: `lsof -ti:8123 | xargs kill -9`.
+interfere with this port. Never kill the holder without looking: it is
+often another worktree's test run, which then fails with `Killed: 9`
+and no failing assertion. `lsof -a -p <pid> -d cwd` says whose it is.
+Wait for another worktree's run to end; kill only a stale process of
+your own. The port can be taken between a free check and tapout's bind,
+so wait and run again on `EADDRINUSE`.
+interfere with this port. Before running browser tests, check the
+holder (`lsof -ti:8123`). Kill it only if it is a stale process of
+this worktree; otherwise wait (see "Tapout port contention").
+
 ### Selection API and formatting
 
 `selectionStart`, `selectionEnd`, `setSelectionRange()`, `select()`,
@@ -355,14 +1045,36 @@ and `setRangeText()` are defined as `Object.defineProperty` on the
 host in `src/index.ts`. They use `saveCaret` / `restoreCaret` from
 `src/selection.ts` for character-offset-based DOM selection.
 
+`setRangeText()` follows Web IDL: an arity or `selectMode` error is a
+`TypeError` thrown before anything changes. The new selection is measured
+with the replacement as given, before its CRs normalize, then clamped to
+the value, as Chromium's textarea does. Test it against a live
+`<textarea>` on the same page, not hand-written offsets.
+
+Each host keeps its own selection, as a textarea does. `selection` in
+setup follows the document selection only while the host has focus
+(`rememberSelection()` on `selectionchange`, and once more on `blur`).
+`getSelection()` reads the live selection when focused and the stored
+one otherwise. Write it with `setSelection()`, which touches the
+document selection only on a focused host: adding a range to an
+unfocused editable host takes focus. `select()` is the exception and
+focuses, as on a textarea. The `focus` listener puts the stored
+selection back, direction included, unless a selection the page placed
+in the unfocused host is what focused it. Chromium's `focus()` puts a
+caret at offset 0 before the `focus` event, so the listener keeps a live
+selection only when it does not end at 0. A value set on an unfocused host
+moves its caret to the end, as on a textarea. A test that needs the
+document selection in a host must `focus()` it before setting the
+selection.
+
 Formatting shortcuts (B/I/U/K) use an `applyFormatting` helper that
 toggles markers by checking whether the characters immediately
 surrounding the selection are the marker string. The `executeFormat`
 helper handles the common path: apply preview, restore caret, push
 to undo history, dispatch input event, and check maxlength. Like
-`applyListEdit`, it calls `history.updateCurrentSel()` with the
-pre-format selection, so undo restores the selection the user had
-before formatting.
+`applyListEdit`, it passes the pre-format selection to
+`history.push()`, so undo restores the selection the user had before
+formatting.
 
 The `applyFormatting` function is symmetric: it checks if the marker
 already wraps the selection and removes it, or adds it. The link
@@ -373,9 +1085,29 @@ wraps in `[text](url)` and selects the `url` placeholder.
 
 All worktrees share the same hardcoded port (8123) for the tapout
 browser test runner. When multiple worktrees run browser tests
+concurrently, one will get `EADDRINUSE`. Wait for the other run to
+finish. tapout has no port option, and the old
+`test/hegel/run-browser.mjs` is gone. To iterate meanwhile, run the
+bundle through a scratch copy of tapout's `runTestsInBrowser`
+(`node_modules/@substrate-system/tapout/dist/index.js`) that listens on
+port 0 and serves the same `test-runner.html`, with the same failure
+rules. Keep that copy out of the repo, and still finish with `npm test`.
+The `-b firefox` flag can help avoid OOM kills when the system is under
+memory pressure.
 concurrently, one will get `EADDRINUSE`. Kill the other runner or
-wait for it to finish. The `-b firefox` flag can help avoid OOM
-kills when the system is under memory pressure.
+wait for it to finish. Check who holds the port before killing it
+(`lsof -a -p <pid> -d cwd`): it may be another agent's run. The
+`-b firefox` flag can help avoid OOM kills when the system is under
+memory pressure.
+concurrently, one will get `EADDRINUSE`. Wait for the other runner to
+finish; it takes under two minutes. Before killing a port holder, see
+which worktree it runs in (`lsof -a -p <pid> -d cwd`): kill it only if
+it is your own or left over from a dead session. The `-b firefox` flag
+can help avoid OOM kills when the system is under memory pressure.
+finish; do not kill it. A browser run that dies with exit 137 and
+`Killed: 9` was most likely killed by another session clearing the
+port, so run it again. The `-b firefox` flag can help avoid OOM kills
+when the system is under memory pressure.
 
 ### Theming and auto-growth
 
@@ -403,9 +1135,18 @@ On the target, capture listeners run before bubble listeners, so
 `stopImmediatePropagation()` also stops a listener (such as Preact's
 `onInput`) added before setup ran.
 
-`src/index.ts` imports `microtags/render-support`. Without it an
-empty host throws in `connectedCallback`, because microtags calls the
-render link for empty hosts (ADR-010).
-
 `test/preact.ts` is its own browser suite (`test:preact`). It must not
 import `microtags/render-support`, so it runs like a Preact SPA.
+
+### Values keep a leading newline, markup drops one
+
+Text from a value path (the `value` and `defaultValue` setters, their
+prototype forms used before setup, form state restore) goes through
+`normalizeNewlines()`, as on a `<textarea>`. Text from markup (children,
+a fallback textarea, the server render's `children`) goes through
+`normalizeAndTrim()`, which also drops one leading newline (ADR-017).
+
+Both setter paths (the host's and the prototype's early accessors)
+convert their argument with `toValueString()`: a DOMString, as on a
+textarea, except `value` reads `null` as `''`. `setCustomValidity`
+stores `String(message)`, so `null` is a custom error.

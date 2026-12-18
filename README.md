@@ -86,6 +86,9 @@ Mobile browsers (iOS Safari, Android Chrome) are expected to work but
 have not been verified yet. See
 [docs/manual-testing.md](docs/manual-testing.md).
 
+The element also works inside a shadow root, in another document such
+as an iframe's, and after it is adopted from one document into another.
+
 ## Getting started
 
 Import the module once. It calls `customElements.define`, so the tag
@@ -125,20 +128,21 @@ import { MarkdownArea } from '@substrate-system/markdown-area'
 MarkdownArea.TAG  // 'markdown-area'
 ```
 
-TypeScript users get `document.querySelector('markdown-area')` typed
-through `HTMLElementTagNameMap`. The instance properties described
-below are added at runtime, so declare the ones you use:
+TypeScript users get the element typed as `MarkdownAreaElement`:
+`HTMLElement` plus the [properties](#properties) and
+[methods](#methods) below. `document.querySelector('markdown-area')`
+and `document.createElement('markdown-area')` return it, through
+`HTMLElementTagNameMap`. Import the type to annotate your own
+variables:
 
 ```ts
-type MarkdownAreaElement = HTMLElement & {
-    value:string;
-    defaultValue:string;
-    selectionStart:number;
-    selectionEnd:number;
-    setSelectionRange(start:number, end:number):void;
-}
+import type { MarkdownAreaElement } from '@substrate-system/markdown-area'
 
-const area = document.querySelector('markdown-area') as MarkdownAreaElement
+const area = document.querySelector('markdown-area')  // MarkdownAreaElement|null
+
+function wordCount (el:MarkdownAreaElement):number {
+    return el.value.split(/\s+/).filter(Boolean).length
+}
 ```
 
 ### ESM and Common JS
@@ -167,8 +171,7 @@ Some *emphasis*.
 </markdown-area>
 ```
 
-The default value is read once, when the element upgrades. These rules
-apply:
+The element reads the default value from markup once, when it upgrades:
 
 * **One leading newline is dropped**, so the content can start on the
   line after the opening tag. Only the first newline is dropped;
@@ -178,6 +181,10 @@ apply:
   Unescaped, `<b>hi</b>` becomes a `<b>` element and the default value
   is just `hi`.
 * `\r\n` and `\r` line endings become `\n`.
+* Content made only of whitespace is kept, as in a `<textarea>`. An
+  element with a line break and indentation between its tags has that
+  indentation as its value. For an empty field, put nothing between the
+  tags.
 
 ### The fallback textarea
 
@@ -195,8 +202,9 @@ Raw <b>tags</b> & ampersands need no escaping here.
 ```
 
 If a child `<textarea>` exists when the element upgrades, its
-`defaultValue` becomes the default value (with one leading newline
-dropped), and the textarea is removed. The form submits one value
+`defaultValue` becomes the default value, and the textarea is removed.
+The HTML parser has already dropped one leading newline, and no second
+one is dropped. The form submits one value
 under `body`, from the markdown area.
 
 If the script never loads, the page keeps an ordinary, named, visible
@@ -216,13 +224,13 @@ If the host has both text and a textarea, the textarea wins.
 | `name` | Form field name. Without it the element contributes nothing to `FormData`. |
 | `required` | `valueMissing` when the value is empty. |
 | `minlength` | `tooShort` when the value is non-empty and shorter. |
-| `maxlength` | User input beyond the limit is cut off. A longer value set by script is kept and reports `tooLong`. |
+| `maxlength` | User input beyond the limit is cut off. A longer value set by script is kept and reports `tooLong`. A formatting shortcut that removes markers always applies, even over the limit. |
 | `disabled` | Not editable, not focusable, excluded from `FormData` and from validation. A disabled ancestor `<fieldset>` has the same effect. |
 | `readonly` | Not editable but focusable (the element adds `tabindex="0"` if you did not set one), still submitted, excluded from validation. |
 | `placeholder` | Shown while empty, and exposed to assistive technology. Never part of the value. |
 
-Changes to `readonly`, `required`, `minlength`, `maxlength` and
-`placeholder` apply immediately.
+Changes to `name`, `readonly`, `required`, `minlength`, `maxlength`
+and `placeholder` apply immediately.
 
 Global attributes stay on the host and survive editing, because the
 host is the textbox: `aria-label`, `aria-describedby` and other
@@ -247,8 +255,8 @@ These `<textarea>` features have no equivalent:
 
 | Property | Type | Description |
 | --- | --- | --- |
-| `value` | `string` | The current value: plain Markdown text, always equal to the host's `textContent`. Setting it normalizes line endings, drops one leading newline, re-renders the preview and clears the undo history. It fires no events. |
-| `defaultValue` | `string` | The value restored by `form.reset()`. Set from the element's children on upgrade. Setting it does not change `value`. |
+| `value` | `string` | The current Markdown text. |
+| `defaultValue` | `string` | The value restored by `form.reset()`. |
 | `name` | `string` | The form field name. Setting it writes the `name` attribute. |
 | `form` | `HTMLFormElement\|null` | The associated form. |
 | `labels` | `NodeList` | The associated `<label>` elements. |
@@ -256,23 +264,35 @@ These `<textarea>` features have no equivalent:
 | `selectionEnd` | `number` | The selection end, as a character offset into `value`. |
 | `validity` | `ValidityState` | The current validity state. |
 
+The `value` and `defaultValue` setters normalize line endings and keep
+leading newlines. `value` equals the host's `textContent`. Setting it
+re-renders the preview, clears the undo history and fires no events.
+Setting `defaultValue` takes effect on the next form reset. Both
+setters convert values that are not strings as the same `<textarea>`
+properties do; for example, `area.value = null` empties the element.
+
 ## Methods
 
 | Method | Description |
 | --- | --- |
 | `setSelectionRange(start, end)` | Select from `start` to `end`. Offsets are clamped to the value length and swapped if reversed. |
 | `select()` | Select the whole value. |
-| `setRangeText(replacement, start?, end?, selectMode?)` | Replace part of the value, like `<textarea>`. Without `start` and `end` it replaces the selection. `selectMode` is `'select'`, `'start'`, `'end'` or `'preserve'` (default). |
+| `setRangeText(replacement, start?, end?, selectMode?)` | Replace part of the value, like `<textarea>`. Without `start` and `end` it replaces the selection. `selectMode` is `'select'`, `'start'`, `'end'` or `'preserve'` (default). It throws where a `<textarea>` does, including for a `start` without an `end` and an unknown `selectMode`. |
 | `checkValidity()` | Returns `true` if the value meets its constraints. Always `true` while `disabled` or `readonly`, as with native controls. |
 | `reportValidity()` | Like `checkValidity()`, and shows the browser's validation message when invalid. |
-| `setCustomValidity(message)` | Sets a custom error. An empty string clears it. |
+| `setCustomValidity(message)` | Sets a custom error. An empty string clears it. As on a `<textarea>`, `null`, `undefined` and `0` are converted to strings, so they set a custom error. The message survives removing the element and inserting it again. |
 | `focus()` | Focuses the element. |
 
 ### Selection
 
 Selection offsets count characters in `value`, exactly as in a
 `<textarea>`: UTF-16 code units, with each newline counting as one.
-The preview's spans never affect offsets.
+The preview's spans never affect offsets. When the preview is
+re-styled, the selection keeps its direction as well as its offsets.
+
+If the `setRangeText()` replacement holds a `\r`, the resulting
+selection is the one a `<textarea>` makes: its end is computed from the
+replacement as given, before line endings are normalized.
 
 ```js
 area.value = 'hello world'
@@ -293,6 +313,32 @@ Changes made by script behave like the same changes to a `<textarea>`:
 * They are not added to the undo history. Setting `value` clears the
   history, so undo cannot go back past it.
 
+To make a change the user can undo, edit the value the way a page edits
+a textarea: focus the element, select a range, then call
+`document.execCommand`. The text lands exactly as given, newlines
+included, and the caret ends after it. The element fires one `input`
+event, and undo restores the old value and selection. Every
+`execCommand('insertText')` or `execCommand('delete')` from a page is
+its own undo step, even for one character.
+
+```js
+area.focus()
+area.setSelectionRange(area.value.length, area.value.length)
+document.execCommand('insertText', false, '\n![A photo](photo.jpg)\n')
+
+area.setSelectionRange(0, 5)
+document.execCommand('delete')
+```
+
+For an element in another document, such as an iframe, call that
+document's `execCommand`.
+
+A page script can also write to the host's children directly, for
+example by setting `textContent`. The element adopts the write at the
+next animation frame: `value`, the form value, validity and the preview
+then agree with it. The adopted write is an undo step of its own and
+fires no `input` event.
+
 ## Keyboard
 
 | Keys | Action |
@@ -306,22 +352,69 @@ Changes made by script behave like the same changes to a `<textarea>`:
 | Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y | Redo. |
 | Ctrl/Cmd+Enter | Fire `markdown-area:submit`, then submit the form. |
 
+A keydown whose default action was already prevented is left alone. A
+widget that listens on the element in the capture phase and calls
+`preventDefault()`, such as an autocomplete committing a suggestion on
+Enter, owns that key: no list edit, shortcut, submit, undo or redo
+happens.
+
+```js
+area.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' && suggestionsOpen) {
+        ev.preventDefault()
+        commitSuggestion()
+    }
+}, { capture: true })
+```
+
 Formatting toggles off when the same markers already surround the
 selection. With an empty selection it inserts a pair of markers with
 the caret between them.
 
 List continuation recognizes `-`, `*` and `+` bullets, `1.` and `1)`
 numbers (incremented), and task items (a new item starts unchecked).
-It keeps the current indentation and does nothing inside a fenced code
-block. When the new marker would exceed `maxlength`, Enter inserts a
-bare newline if that fits.
+A list item is what the preview renders as one: a line that is a
+thematic break, indented code or a paragraph's continuation is not
+continued. A tab after the marker counts like a space. A task box with
+no text after it (`- [ ] `) is a plain item whose text is `[ ]`, so
+Enter continues it with `- `; the next Enter, on the empty item, ends
+the list. It keeps the current indentation and does nothing inside a
+fenced code block. When the new marker would exceed `maxlength`,
+Enter inserts a bare newline if that fits. The fenced code check is exported as
+`inFencedCode(value, position)` from
+`@substrate-system/markdown-area/tokenizer`; it returns `false` for a
+position outside the value.
 
 The element keeps its own undo history, because rebuilding the preview
 discards the browser's. The browser's Edit menu undo and redo use the
 same history. Typing groups into one undo step until a pause of half a
 second, a word boundary, a newline or a caret move. Paste, deletion,
-formatting and list edits are each one step. Undo and redo restore the
-selection as well as the value.
+formatting and list edits are each one step, and so is an insert that
+replaces a selection or adds more than one character at once, such as
+an emoji. A page's `execCommand('insertText')` or `execCommand('delete')`
+is always one step of its own, even for a single character. Undo and
+redo restore the selection as well as the value. Undo history survives
+removal and reinsertion while the history still matches the editor's
+text. Reinserting the editor starts a new typing group.
+
+Several `historyUndo` or `historyRedo` events (the Edit menu commands)
+in one task move the history one step.
+
+A committed IME composition is one undo step, and the history never
+holds a partly composed string. Undo, redo and the formatting shortcuts
+do nothing while a composition is active. The element stops treating a
+composition as active when it can no longer continue: on blur, on
+removal from the document, or when the element stops being editable.
+
+The history is also available on its own, as `UndoHistory` from
+`@substrate-system/markdown-area/history`:
+
+* Pushing a value equal to the current one adds no step.
+* Entries are copied on the way in and on the way out, so changing an
+  object you passed or received does not change the history.
+* A clock that steps backwards ends the typing group.
+* A typing deletion away from the caret, pushed without the `before`
+  selection, starts a new step.
 
 ```js
 area.value = 'hello world'
@@ -341,12 +434,13 @@ area.selectionEnd  // 11
 
 | Event | When |
 | --- | --- |
-| `input` | After every change the user makes: typing, deleting, pasting, a formatting shortcut, list continuation, undo or redo. It is a plain bubbling `Event` with the host as target, dispatched after `value` has been updated. It is not an `InputEvent`, so it has no `inputType` or `data`. |
-| `change` | When the element loses focus, if the value differs from the value when it gained focus. |
+| `input` | After every change the user makes: typing, deleting, pasting, a formatting shortcut, list continuation, undo or redo. Also once for each `document.execCommand` edit a page makes. It is a plain bubbling `Event` with the host as target, dispatched after `value` has been updated. It is not an `InputEvent`, so it has no `inputType` or `data`. |
+| `change` | When the element loses focus after the user changed the value, as on a `<textarea>`: the value differs from what it was before the user's first edit since focus. A script write does not count as a change and does not cancel one the user made. |
 | `markdown-area:submit` | On Ctrl/Cmd+Enter, while the element is editable. Bubbling and cancelable. |
 
-Changes made by script fire no events (see
-[Programmatic changes](#programmatic-changes)).
+Changes made by script fire no events, not even a direct write to the
+host's children, which the element adopts. The exception is an
+`execCommand` edit (see [Programmatic changes](#programmatic-changes)).
 
 ## Forms
 
@@ -409,6 +503,9 @@ written here renders the same way in any GFM renderer. It recognizes:
 * inline code
 * links (`[text](url)`, reference links) and autolinks (`<https://x>`
   and bare URLs)
+* images (`![alt](url)`), shown as styled text: the picture is never
+  loaded
+* HTML comments (`<!--more-->`, `<!-- toc -->`), dimmed as markers
 * ATX headings (`#` to `######`)
 * thematic breaks
 * fenced code blocks, with the language label shown, and the code
@@ -419,10 +516,15 @@ written here renders the same way in any GFM renderer. It recognizes:
   in any combination
 
 These are shown as plain, unstyled text: setext headings
-(`Title` over `===`), tables, raw HTML, images, hard line breaks,
-footnotes, and non-GFM syntax such as spoilers (`||a||`) or subtext
-(`-# a`). Inline formatting nested inside other inline formatting, as
+(`Title` over `===`), tables, raw HTML other than comments, reference
+images (`![alt][ref]`), images and comments that span lines inside a
+blockquote or list item, hard line breaks, footnotes, and non-GFM
+syntax such as spoilers (`||a||`) or subtext (`-# a`). Inline formatting nested inside other inline formatting, as
 in `**a *b* c**`, is styled by its outer token only.
+
+The preview never throws and never changes the text. Past a fixed
+nesting depth, the rest of a block is shown as plain text, and so is the
+whole of a block that cannot be parsed.
 
 ### Underline-bold
 
@@ -473,6 +575,13 @@ const html = MarkdownArea.render({}, {
 The first argument is the element's props; it has none, so pass `{}`.
 The default value is escaped and split into preview spans. Its decoded
 text content is exactly the value, with one leading newline dropped.
+If the text still starts with a newline after that, the markup begins
+with an `<!--md-trimmed-->` comment, which tells the browser to keep it.
+Do not strip that comment from the output.
+
+The one exception is U+0000, which no HTML text can carry. The server
+writes it as `&#0;`, so it hydrates to U+FFFD, the same character a
+`<textarea>` holding that text gives.
 
 When the browser loads the module, the element upgrades in place
 without re-rendering: `value` and `defaultValue` are the server-rendered
@@ -525,6 +634,11 @@ never highlighted.
 
 There is one highlighter per page, shared by every `markdown-area`
 and by server rendering. `useHighlighter(null)` removes it.
+
+A highlighter that throws is treated as if it had returned `null`: the
+block renders as plain text. When `useHighlighter()` installs a
+highlighter, one `markdown-area` that fails to switch to it does not
+stop the others. The error is reported with `reportError`.
 
 ### The Prism adapter
 
@@ -637,6 +751,10 @@ const html = MarkdownArea.render({}, {
 The same call works in the browser, to fetch a grammar before the user
 types a block in that language.
 
+The adapter's `subscribe()` calls its listeners when a grammar becomes
+available. A listener that throws does not stop the listeners after it,
+and does not make `load()` reject.
+
 ### Token colors
 
 The library ships no token colors. Add a Prism theme:
@@ -687,9 +805,16 @@ useHighlighter(highlighter)
 `highlight()` must return HTML whose text content is exactly `code`,
 with every character escaped as needed. Its output is inserted as
 HTML, so a highlighter that does not escape `<` and `&` turns text the
-user typed into markup and corrupts the value the form submits. The
-element does not check this. Prism escapes its input, so the Prism
-adapter is safe.
+user typed into markup. The element compares the parsed text of the
+output with the value, and shows a block that differs as plain text.
+That protects the text, not the page: it does not sanitize HTML. Prism
+escapes its input, so the Prism adapter is safe.
+
+When the element patches the preview, it measures highlighter output by
+its parsed text, never by the length of the HTML string.
+
+If `highlight()` throws, the block renders as plain text, the same as
+when it returns `null`.
 
 ## CSS
 
@@ -714,13 +839,15 @@ the public API and change only in a major version.
 
 | Class | Token |
 | --- | --- |
-| `md-marker` | Markdown syntax: `**`, `#`, `>`, `- `, `[ ] `, the `[`, `](` and `)` of a link, code fences with their language label |
+| `md-marker` | Markdown syntax: `**`, `#`, `>`, `- `, `[ ] `, the `[`, `](` and `)` of a link, the `![`, `](`, destination and `)` of an image, an HTML comment, code fences with their language label |
 | `md-em` | Emphasis |
 | `md-strong` | Strong emphasis |
 | `md-underline-bold` | `__underline-bold__` |
 | `md-del` | Strikethrough |
 | `md-code` | Inline code |
 | `md-link`, `md-autolink` | Links |
+| `md-image` | Image, with the alt text as its token text |
+| `md-comment` | HTML comment; all of it is one `md-marker` |
 | `md-heading` plus `md-h1` to `md-h6` | Headings |
 | `md-hr` | Thematic break |
 | `md-fenced-code` | Code block, including fences and language label |
@@ -739,6 +866,11 @@ with `display`, `content` or generated text: the value is the text you
 see, and anything that adds or hides characters breaks caret
 placement. Place toolbars and counters outside the element, never
 inside it.
+
+The placeholder is the host's `::before` while the value is empty. The
+element keeps a `<br>` after its text, so once its script has run it
+never matches `:empty`: select it with the `empty` custom state, as the
+stylesheet does with `markdown-area:is(:empty, :state(empty))::before`.
 
 ### Colors
 
@@ -826,8 +958,12 @@ component that fails to define leaves the page blank:
 This package exposes minified JS and CSS files too. Copy them to a
 location your web server can serve, then link to them in HTML.
 
+Copy every `.min.js` file into one directory and keep the names.
+`index.min.js` imports the others, which the `min/` entries share.
+
 ```sh
-cp ./node_modules/@substrate-system/markdown-area/dist/index.min.js ./public/markdown-area.min.js
+mkdir -p ./public
+cp ./node_modules/@substrate-system/markdown-area/dist/*.min.js ./public/
 cp ./node_modules/@substrate-system/markdown-area/dist/index.min.css ./public/markdown-area.css
 ```
 
@@ -837,7 +973,7 @@ cp ./node_modules/@substrate-system/markdown-area/dist/index.min.css ./public/ma
 </head>
 <body>
     <!-- ... -->
-    <script type="module" src="./markdown-area.min.js"></script>
+    <script type="module" src="./index.min.js"></script>
 </body>
 ```
 
@@ -845,5 +981,26 @@ cp ./node_modules/@substrate-system/markdown-area/dist/index.min.css ./public/ma
 
 ```sh
 npm start  # the demo page, with every example from this README
+```
+
+## Test
+
+```sh
 npm test
+```
+
+### Bombadil
+
+```sh
+bombadil browser test --headless --time-limit 5m --exit-on-violation http://localhost:6789/ test/bombadil.ts
+```
+
+### Hegel
+
+```sh
+npm run test:hegel:node
+```
+
+```sh
+npm run test:hegel:browser
 ```

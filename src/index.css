@@ -38,6 +38,11 @@ markdown-area {
         color: var(--md-link-color);
     }
 
+    & .md-image {
+        color: var(--md-link-color);
+        font-style: italic;
+    }
+
     & .md-heading {
         font-weight: bold;
     }
@@ -57,7 +62,7 @@ markdown-area {
         outline-offset: -1px;
     }
 
-    &:empty::before {
+    &:is(:empty, :state(empty))::before {
         content: attr(placeholder);
         color: GrayText;
         pointer-events: none;

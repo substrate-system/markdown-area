@@ -25,7 +25,11 @@ setup runs, in this order:
    textarea is then removed.
 2. Otherwise, the default value is the host's `textContent`.
 
-As with `<textarea>`, one leading newline is dropped. The default value
+As with `<textarea>`, one leading newline is dropped, and only one. A
+fallback textarea's `defaultValue` is used as is, because the HTML parser
+already dropped it. A server render drops it too, and marks text that
+still starts with a newline with an `<!--md-trimmed-->` comment. Text
+made only of whitespace is a default like any other. The default value
 is kept for form reset. There is no `value` attribute; `defaultValue`
 and `value` are properties.
 

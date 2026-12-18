@@ -108,6 +108,22 @@ test('a value prop is the value on the first render', async t => {
     unmount(root)
 })
 
+test('a value prop keeps leading newlines across renders', async t => {
+    const root = mountPoint()
+    const first = '\nfirst'
+    const second = '\n\nsecond'
+    render(html`<markdown-area id="pr-leading-newlines" value=${first} />`,
+        root)
+    const el = await waitFor('#pr-leading-newlines') as MdArea
+    t.equal(el.value, first, 'the value set before setup survives')
+
+    render(html`<markdown-area id="pr-leading-newlines" value=${second} />`,
+        root)
+    t.equal(el.value, second, 'the connected host keeps both newlines')
+    el.remove()
+    unmount(root)
+})
+
 test('a defaultValue prop is the default and the initial value',
     async t => {
         const root = mountPoint()
@@ -222,6 +238,52 @@ test('a controlled area keeps state and the element in sync',
 
         unmount(root)
     })
+
+test('a bound value follows a script insert and its undo', async t => {
+    const root = mountPoint()
+    let inputs = 0
+
+    function Editor () {
+        const [text, setText] = useState('ab')
+        return html`<div>
+            <markdown-area
+                id="pr-script-edit"
+                value=${text}
+                onInput=${(ev:Event) => {
+                    inputs++
+                    setText((ev.target as MdArea).value)
+                }}
+            />
+            <output>${text}</output>
+        </div>`
+    }
+
+    render(html`<${Editor} />`, root)
+    const el = await waitFor('#pr-script-edit') as MdArea
+    const out = root.querySelector('output')!
+
+    el.focus()
+    el.setSelectionRange(2, 2)
+    document.execCommand('insertText', false, '\n![alt](a.png)\n')
+    await settle()
+    t.equal(el.value, 'ab\n![alt](a.png)\n', 'the insert landed')
+    t.equal(out.textContent, el.value, 'state follows the insert')
+    t.equal(inputs, 1, 'onInput ran once for the insert')
+
+    const mac = navigator.platform.includes('Mac')
+    el.dispatchEvent(new KeyboardEvent('keydown', {
+        key:'z',
+        ctrlKey:!mac,
+        metaKey:mac,
+        bubbles:true,
+        cancelable:true,
+    }))
+    await settle()
+    t.equal(el.value, 'ab', 'undo removed the insert')
+    t.equal(out.textContent, 'ab', 'state follows the undo')
+
+    unmount(root)
+})
 
 test('re-rendering a parent leaves an uncontrolled value alone',
     async t => {

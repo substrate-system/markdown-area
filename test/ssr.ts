@@ -50,6 +50,23 @@ test('render with name attribute includes it in markup', t => {
     )
 })
 
+test('a false or null prop does not lock the server-rendered host', t => {
+    const children = 'x'
+    const attrs = { readonly:'' }
+    const off = { readonly:false, required:null }
+
+    t.equal(
+        MarkdownArea.render(off, { children }),
+        MarkdownArea.render({}, { children }),
+        'the same host as with no props'
+    )
+    t.equal(
+        MarkdownArea.render(off, { attrs, children }),
+        MarkdownArea.render({}, { attrs, children }),
+        'an attribute passed in attrs is kept'
+    )
+})
+
 // -- Checklist item 7: server render text fidelity --
 
 test('render with children produces correct text', t => {
@@ -237,6 +254,32 @@ test('render link preserves text', t => {
     t.ok(
         text.includes(value),
         'link text round-trips through SSR'
+    )
+})
+
+test('render image preserves text', t => {
+    const value = 'see ![alt](a.png "T")\n\n> ![](b.png)'
+    const html = MarkdownArea.render(
+        {},
+        { children:value },
+    )
+    t.ok(html.includes('md-image'), 'the image is styled')
+    t.ok(
+        decodeHtmlText(html).includes(value),
+        'image text round-trips through SSR'
+    )
+})
+
+test('render comment preserves text', t => {
+    const value = 'a <!-- toc --> b\n\n<!--more-->\n\n<!--\n\nx\n-->'
+    const html = MarkdownArea.render(
+        {},
+        { children:value },
+    )
+    t.ok(html.includes('md-comment'), 'the comment is styled')
+    t.ok(
+        decodeHtmlText(html).includes(value),
+        'comment text round-trips through SSR'
     )
 })
 
@@ -474,6 +517,26 @@ test('a highlighter returning null leaves the output unchanged', t => {
     t.deepEqual(after, before, 'output identical to no highlighter')
 })
 
+test('server render survives a throwing highlighter', t => {
+    const values = ['```js\n', '```js\na\n```']
+    const render = () => values.map(children => {
+        return MarkdownArea.render({}, { children })
+    })
+
+    useHighlighter({ highlight:() => null })
+    const expected = render()
+    useHighlighter({
+        highlight:() => { throw new Error('highlighter failed') },
+    })
+    try {
+        t.deepEqual(render(), expected, 'plain text, as for null')
+    } catch (err) {
+        t.fail(`server render threw: ${err}`)
+    } finally {
+        useHighlighter(null)
+    }
+})
+
 test('after useHighlighter(null) the output is as with none installed',
     t => {
         const before = FENCED_VALUES.map(renderValue)
@@ -663,3 +726,162 @@ test('a subscriber is called once when a language becomes available',
 
         t.equal(notified, 1, 'notified exactly once')
     })
+
+/** A loader that registers one throwaway grammar under `name`. */
+function registerGrammar (name:string):() => Promise<void> {
+    return async () => {
+        const { Prism } = globalThis as unknown as {
+            Prism:{ languages:Record<string, unknown> }
+        }
+        Prism.languages[name] = { word:/\w+/ }
+    }
+}
+
+test('Prism does not call a listener removed during the notification',
+    async t => {
+        const hl = prism({ unsub:registerGrammar('unsub') })
+        const calls:string[] = []
+        let offSecond = () => {}
+        hl.subscribe(() => {
+            calls.push('first')
+            offSecond()
+        })
+        offSecond = hl.subscribe(() => { calls.push('second') })
+        await hl.load('unsub')
+
+        t.deepEqual(calls, ['first'], 'only the first listener ran')
+    })
+
+test('a throwing Prism listener does not reject load() or skip the rest',
+    async t => {
+        const register = registerGrammar('thrown1')
+        const loader = async () => {
+            await register()
+            await registerGrammar('thrown2')()
+        }
+        const hl = prism({ thrown1:loader, thrown2:loader })
+        const unhandled:unknown[] = []
+        const onUnhandled = (err:unknown) => { unhandled.push(err) }
+        let thrown = 0
+        let later = 0
+        hl.subscribe(() => {
+            thrown++
+            throw new Error('expected listener error')
+        })
+        hl.subscribe(() => { later++ })
+        const consoleError = console.error
+        const reported:unknown[] = []
+        console.error = (err:unknown) => { reported.push(err) }
+        process.on('unhandledRejection', onUnhandled)
+        let rejected:unknown = null
+        try {
+            await hl.load('thrown1').catch(err => { rejected = err })
+            await new Promise(resolve => setTimeout(resolve, 0))
+        } finally {
+            process.off('unhandledRejection', onUnhandled)
+            console.error = consoleError
+        }
+
+        t.equal(rejected, null, 'load() resolved')
+        t.equal(thrown, 2, 'the thrower ran once per ready name')
+        t.equal(later, 2, 'the later listener ran once per ready name')
+        t.equal(unhandled.length, 0, 'no unhandled rejection')
+        t.equal(reported.length, 2, 'each error was reported')
+    })
+
+test('Prism NBSP restoration ends on HTML with an unclosed < or &',
+    async t => {
+        const hl = prism({ unclosed:registerGrammar('unclosed') })
+        await hl.load('unclosed')
+        const { Prism } = globalThis as unknown as {
+            Prism:{ highlight:(...args:unknown[]) => string }
+        }
+        const highlight = Prism.highlight
+        // [code, the HTML the highlighter returns for it, expected]
+        const cases:[string, string, string][] = [
+            ['\u00a0', '<', '<'],
+            ['<\u00a0', '< ', '<\u00a0'],
+            ['&\u00a0', '& ', '&\u00a0'],
+            ['&\u00a0<', '& &lt;', '&\u00a0&lt;'],
+            [
+                'a<\u00a0b\u00a0',
+                'a< <span>b </span>',
+                'a<\u00a0<span>b\u00a0</span>',
+            ],
+        ]
+        try {
+            for (const [code, html, expected] of cases) {
+                Prism.highlight = () => html
+                t.equal(
+                    hl.highlight(code, 'unclosed'),
+                    expected,
+                    `restores ${JSON.stringify(html)}`
+                )
+            }
+        } finally {
+            Prism.highlight = highlight
+        }
+    })
+
+test('a name Prism.languages already answers for does not read as loaded',
+    async t => {
+        // `__proto__` must be computed to be an own key of the map
+        const names = ['__proto__', 'constructor', 'toString', 'extend']
+        const hl = prism(Object.fromEntries(
+            names.map(name => [name, () => Promise.resolve()])
+        ))
+        let notified = 0
+        hl.subscribe(() => { notified++ })
+
+        for (const name of names) {
+            await hl.load(name)
+            t.equal(hl.highlight('a b', name), null, `${name} is unloaded`)
+        }
+        t.equal(notified, 0, 'no listener was notified')
+    })
+
+test('a grammar under an inherited name loads once registered',
+    async t => {
+        const hl = prism({ valueOf:registerGrammar('valueOf') })
+        await hl.load('valueOf')
+        const out = hl.highlight('a', 'valueOf')
+        const { Prism } = globalThis as unknown as {
+            Prism:{ languages:Record<string, unknown> }
+        }
+        Reflect.deleteProperty(Prism.languages, 'valueOf')
+
+        t.ok(out !== null, 'the registered grammar highlights')
+    })
+
+test('server render does not throw on deep nesting', t => {
+    const values = [
+        '> - '.repeat(1173),
+        '>'.repeat(5000),
+        '> '.repeat(5000),
+        '- '.repeat(5000),
+        '*'.repeat(5000) + 'a' + '*'.repeat(5000),
+        '**a**\n\n- : \n    > 1. \na|',
+    ]
+    for (const children of values) {
+        const name = JSON.stringify(children.slice(0, 8))
+        let error = ''
+        try {
+            MarkdownArea.render({}, { children })
+        } catch (err) {
+            error = String(err)
+        }
+        t.equal(error, '', name)
+    }
+})
+
+test('server text of a bare reference link equals the value', t => {
+    const values = [
+        '[x]\n\n[x]: /u',
+        '\u{10000}[x]\n\n[x]: /u',
+        '[x]: https://x.y\n**\n[x]: https://x.y',
+    ]
+    for (const value of values) {
+        const html = MarkdownArea.render({}, { children:value })
+        t.equal(decodeHtmlText(html), value, JSON.stringify(value))
+    }
+})

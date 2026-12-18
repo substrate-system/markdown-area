@@ -69,6 +69,17 @@ shows it bold and underlined. This deviates from GFM, where it is only
 strong emphasis.
 _Avoid_: underline (alone), dunder.
 
+**Image** -- The token written `![alt](url)`. Its markers are `![`,
+`](`, the destination (the URL and any title) and `)`, and its token
+text is the alt text. The live preview styles the text and never loads
+or shows the picture.
+_Avoid_: picture, embed.
+
+**Comment** -- An HTML comment, `<!-- ... -->`, as a block of its own
+or inline. The whole comment is one marker and the token has no text,
+so the live preview shows it dimmed. Other raw HTML is not a token.
+_Avoid_: HTML token, hidden text.
+
 ## Component internals
 
 **`MarkdownArea`** -- The class returned by the microtags builder
@@ -96,3 +107,11 @@ method on the class returned by `setup()`. It returns the full host
 markup as an HTML string, suitable for embedding in a server response.
 Requires `import 'microtags/render-support'` before first use in Node.
 See [ADR-011](adr/ADR-011-server-rendering.md).
+
+**Segment** -- One top-level block of the `marked` lexer's output
+(a blank-line run is a block too), with its range in the value, its
+tokens and its rendered markup. Segment ranges tile the value with no
+gaps: each runs from its block's start to the next block's start, the
+first from 0, the last to the end of the value. `renderSegments` in
+`src/live-preview.ts` produces them, and `renderPreview` is their markup
+joined. See [ADR-023](adr/ADR-023-patch-changed-blocks.md).

@@ -29,6 +29,13 @@ template-only scaffold decision, removed) is absent.
 | [ADR-019](ADR-019-textcontent-is-the-value.md) | The host's `textContent` is always the value | 2026-11-24 |
 | [ADR-020](ADR-020-keep-undefined-host-visible.md) | Keep the undefined host visible (partly supersedes ADR-006) | 2026-11-27 |
 | [ADR-021](ADR-021-pluggable-code-highlighter.md) | A pluggable code highlighter, with Prism as an opt-in adapter | 2026-11-27 |
+| [ADR-022](ADR-022-skip-unchanged-restyle.md) | Skip the DOM write when the markup already matches | 2026-11-30 |
+| [ADR-023](ADR-023-patch-changed-blocks.md) | Patch the changed blocks instead of replacing all markup | 2026-11-30 |
+| [ADR-024](ADR-024-incremental-tokenize.md) | Re-tokenize from the edited block, not the whole value | 2026-11-30 |
+| [ADR-025](ADR-025-wrap-exec-command.md) | Wrap `document.execCommand` for script edits | 2026-12-14 |
+| [ADR-026](ADR-026-line-end-br.md) | End the host's text with a `<br>` | 2026-12-14 |
+| [ADR-027](ADR-027-render-never-throws-or-loses-text.md) | The render never throws and never loses text | 2026-12-16 |
+| [ADR-028](ADR-028-textarea-parity-for-undocumented-behavior.md) | Textarea parity resolves behavior the docs do not cover | 2026-12-16 |
 
 These describe `microtags` `^0.1.4`. That version is required, not
 incidental: 0.1.4 is the first version whose `setup()` skips

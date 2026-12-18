@@ -51,3 +51,14 @@ Server-rendered markup is not re-rendered, because microtags treats a
 non-empty host as finished markup
 ([ADR-003](ADR-003-light-dom.md)). The render function is present but
 unused in that case.
+
+## Update 2026-12-17: not for `<markdown-area>`
+
+`<markdown-area>` does not keep a client render link. microtags treats a
+host whose markup is blank as empty and replaces its children with the
+render output, which dropped a whitespace-only default
+([ADR-017](ADR-017-default-value-from-children.md)). Setup writes the
+preview itself, so an empty host needs no client render. The `render` and
+`renderParts` statics are attached to the class after `.setup()`, for
+server rendering, and hosts get a `constructor` without them because
+that is where microtags looks for the link.

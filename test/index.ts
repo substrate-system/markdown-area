@@ -1,4 +1,8 @@
-import { test, GLOBAL_TEST_RUNNER } from '@substrate-system/tapzero'
+import {
+    test,
+    GLOBAL_TEST_RUNNER,
+    type Test,
+} from '@substrate-system/tapzero'
 import { waitFor } from '@substrate-system/dom'
 import {
     MarkdownArea,
@@ -7,6 +11,8 @@ import {
 } from '../src/index.js'
 import { UndoHistory } from '../src/history.js'
 import { prism } from '../src/prism.js'
+import { renderPreview } from '../src/live-preview.js'
+import { serializeNodes } from '../src/serialize.js'
 import 'microtags/render-support'
 import stylesheet from '../src/index.css'
 
@@ -15,6 +21,40 @@ declare global {
         testsFinished:boolean;
         testsFailed:boolean;
     }
+}
+
+// Taken before the first host wraps `execCommand`, so a command run with
+// it is a plain browser edit with a native `input` event, as a keystroke
+// is, and not a page's script edit.
+const nativeExec = Document.prototype.execCommand
+const userEdit = nativeExec.bind(document)
+
+// A page's own `execCommand` patch that throws after the command ran. It
+// must be installed before the first host, so the element wraps it.
+let throwAfterCommand = false
+const unpatchedExec = Document.prototype.execCommand
+Document.prototype.execCommand = function (
+    this:Document,
+    ...args:Parameters<Document['execCommand']>
+):boolean {
+    const result = unpatchedExec.apply(this, args)
+    if (!throwAfterCommand) return result
+    throwAfterCommand = false
+    throw new Error('page fault after the edit')
+}
+
+/** The host's children without the `<br>` that ends its last line. */
+function contentNodes (el:Element):Node[] {
+    const nodes = Array.from(el.childNodes)
+    const last = nodes[nodes.length - 1]
+    if (last instanceof HTMLBRElement) nodes.pop()
+    return nodes
+}
+
+/** `<br>` elements in the host other than the line end. */
+function innerBreaks (el:Element):number {
+    return Array.from(el.querySelectorAll('br'))
+        .filter(br => br !== el.lastChild).length
 }
 
 GLOBAL_TEST_RUNNER.onFinish(({ fail }) => {
@@ -155,6 +195,49 @@ test('setup drops one leading newline', async t => {
     el.remove()
 })
 
+test('value and defaultValue preserve leading newlines like a textarea',
+    async t => {
+        const form = document.createElement('form')
+        form.innerHTML = '<markdown-area id="setter-leading-newlines">' +
+            'initial</markdown-area><textarea>initial</textarea>'
+        document.body.appendChild(form)
+        const el = await waitFor('#setter-leading-newlines') as MdArea
+        const ta = form.querySelector('textarea')!
+
+        for (const value of ['\nx', '\r\nx', '\n\nx']) {
+            const label = JSON.stringify(value)
+            el.value = value
+            ta.value = value
+            t.equal(el.value, ta.value, `value after setting ${label}`)
+            el.defaultValue = value
+            ta.defaultValue = value
+            form.reset()
+            // The textarea keeps raw line endings in defaultValue.
+            // Its value after reset gives the normalized default.
+            t.equal(el.defaultValue, ta.value, `default for ${label}`)
+            t.equal(el.value, ta.value, `value after resetting ${label}`)
+        }
+        el.remove()
+        form.remove()
+    })
+
+test('values assigned before setup preserve leading newlines', async t => {
+    const ta = document.createElement('textarea')
+    for (const [i, value] of ['\nx', '\r\nx', '\n\nx'].entries()) {
+        const el = document.createElement('markdown-area') as MdArea
+        el.id = `early-leading-newlines-${i}`
+        el.defaultValue = value
+        ta.defaultValue = value
+        el.value = value
+        ta.value = value
+        document.body.appendChild(el)
+        await waitFor(`#${el.id}`)
+        t.equal(el.value, ta.value, `value for ${JSON.stringify(value)}`)
+        t.equal(el.defaultValue, ta.value, 'normalized default matches')
+        el.remove()
+    }
+})
+
 test('setup normalizes CRLF and CR to LF', async t => {
     document.body.insertAdjacentHTML(
         'beforeend',
@@ -168,6 +251,91 @@ test('setup normalizes CRLF and CR to LF', async t => {
         'CRLF and CR normalized to LF'
     )
     el.remove()
+})
+
+test('whitespace-only content is kept as the default', async t => {
+    for (const [i, text] of [' ', '\t', '  \n  '].entries()) {
+        const id = `whitespace-default-${i}`
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            `<markdown-area id="${id}">${text}</markdown-area>`
+        )
+        const el = await waitFor('#' + id) as MdArea
+        t.equal(el.value, text, 'value')
+        t.equal(el.defaultValue, text, 'defaultValue')
+        el.remove()
+    }
+})
+
+test('hydrating a server render drops one leading newline', async t => {
+    const cases = [['\n\n', '\n'], ['\n\n# T', '\n# T'], ['\nx', 'x']]
+    for (const [i, [children, expected]] of cases.entries()) {
+        const id = `hydrate-newlines-${i}`
+        const form = document.createElement('form')
+        const box = document.createElement('div')
+        box.innerHTML = MarkdownArea.render({}, {
+            attrs:{ id, name:'n' },
+            children,
+        })
+        const unconnected = box.firstElementChild as MdArea
+        t.equal(unconnected.value, expected, 'value before upgrade')
+        form.appendChild(box)
+        document.body.appendChild(form)
+
+        const el = await waitFor('#' + id) as MdArea
+        t.equal(el.value, expected, 'value')
+        t.equal(el.defaultValue, expected, 'defaultValue')
+        t.deepEqual(new FormData(form).getAll('n'), [expected], 'FormData')
+        t.ok(
+            Array.from(el.childNodes).every(n => !(n instanceof Comment)),
+            'no comment is left in the host'
+        )
+        form.remove()
+    }
+})
+
+test('a server render with U+0000 hydrates as a textarea would',
+    async t => {
+        const cases = ['a\u0000b', '\u0000', '```js\n\u0000\n```', '**\u0000**']
+        for (const [i, children] of cases.entries()) {
+            const id = `hydrate-nul-${i}`
+            const form = document.createElement('form')
+            const box = document.createElement('div')
+            // A <textarea> in markup: its text is read as RCDATA.
+            const holder = document.createElement('div')
+            holder.innerHTML = '<textarea>' + children.replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;') + '</textarea>'
+            const twin = holder.firstElementChild as HTMLTextAreaElement
+            box.innerHTML = MarkdownArea.render({}, {
+                attrs:{ id, name:'n' },
+                children,
+            })
+            form.appendChild(box)
+            document.body.appendChild(form)
+
+            const el = await waitFor('#' + id) as MdArea
+            t.equal(el.value, twin.value, `${JSON.stringify(children)} value`)
+            t.deepEqual(new FormData(form).getAll('n'), [twin.value],
+                `${JSON.stringify(children)} FormData`)
+            form.remove()
+        }
+    })
+
+test('a fallback textarea drops only the parser newline', async t => {
+    const cases = [['\n\n', '\n'], ['\n\nfoo', '\nfoo'], ['\nx', 'x']]
+    for (const [i, [markup, expected]] of cases.entries()) {
+        const id = `fb-newlines-${i}`
+        const form = document.createElement('form')
+        form.innerHTML = `<markdown-area id="${id}" name="n">` +
+            `<textarea name="n">${markup}</textarea></markdown-area>`
+        document.body.appendChild(form)
+
+        const el = await waitFor('#' + id) as MdArea
+        t.equal(el.value, expected, 'value')
+        t.equal(el.defaultValue, expected, 'defaultValue')
+        t.deepEqual(new FormData(form).getAll('n'), [expected], 'FormData')
+        form.remove()
+    }
 })
 
 // -- Checklist item 3: fallback textarea --
@@ -383,11 +551,7 @@ test('Enter inserts LF, not a DOM break', async t => {
         el.value,
         'textContent equals value'
     )
-    t.equal(
-        el.querySelector('br'),
-        null,
-        'no BR element inserted'
-    )
+    t.equal(innerBreaks(el), 0, 'no BR element inserted')
     el.remove()
 })
 
@@ -523,6 +687,98 @@ test('programmatic value change does not produce change event',
     }
 )
 
+test('change at blur matches a textarea after script writes',
+    async t => {
+        type Op = 'type'|'retype'|'value'|'valueBack'|'valueSame'|
+            'setRangeText'|'reset'
+        const sequences:Op[][] = [
+            ['type', 'reset'],
+            ['type', 'value'],
+            ['type', 'valueSame'],
+            ['value'],
+            ['valueSame'],
+            ['reset'],
+            ['setRangeText'],
+            ['type', 'setRangeText'],
+            ['setRangeText', 'type'],
+            ['value', 'type'],
+            ['value', 'type', 'reset'],
+            ['value', 'type', 'value'],
+            ['type', 'value', 'type'],
+            ['setRangeText', 'type', 'reset'],
+            ['type', 'valueBack', 'value'],
+            ['type', 'valueBack'],
+            ['retype', 'reset'],
+            ['value', 'retype', 'reset'],
+            ['type', 'retype', 'value'],
+        ]
+
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<form id="change-parity-host">' +
+            '<markdown-area id="change-parity">d</markdown-area>' +
+            '</form>' +
+            '<form id="change-parity-twin">' +
+            '<textarea id="change-parity-ta">d</textarea>' +
+            '</form>'
+        )
+        const el = await waitFor('#change-parity') as MdArea
+        const ta = document.getElementById(
+            'change-parity-ta'
+        ) as HTMLTextAreaElement
+
+        type Target = HTMLTextAreaElement|MdArea
+        async function run (target:Target, ops:Op[]):Promise<number> {
+            target.value = 'd'
+            let changes = 0
+            const count = () => { changes++ }
+            target.addEventListener('change', count)
+            target.focus()
+            for (const op of ops) {
+                // A caret the browser moved is seen after a task.
+                await new Promise(resolve => setTimeout(resolve, 0))
+                if (op === 'type') {
+                    userEdit('insertText', false, 'a')
+                } else if (op === 'retype') {
+                    // Typing the selected text over itself.
+                    const text = target.value
+                    target.select()
+                    await new Promise(resolve => setTimeout(resolve, 0))
+                    userEdit('insertText', false, text)
+                } else if (op === 'valueBack') {
+                    target.value = 'd'
+                } else if (op === 'value') {
+                    target.value = 'x'
+                } else if (op === 'valueSame') {
+                    // eslint-disable-next-line no-self-assign
+                    target.value = target.value
+                } else if (op === 'setRangeText') {
+                    target.setRangeText('b', 0, 0)
+                } else {
+                    (target.closest('form') as HTMLFormElement).reset()
+                }
+            }
+            target.blur()
+            target.removeEventListener('change', count)
+            return changes
+        }
+
+        for (const ops of sequences) {
+            const expected = await run(ta, ops)
+            const actual = await run(el, ops)
+            t.equal(
+                actual,
+                expected,
+                `change events for ${ops.join(', ')}: ` +
+                    `textarea ${expected}`
+            )
+        }
+
+        document.getElementById('change-parity-host')!.remove()
+        document.getElementById('change-parity-twin')!.remove()
+    }
+)
+
 // -- Checklist item 9: Tab does not insert text --
 
 test('Tab does not insert text into the editor', async t => {
@@ -605,6 +861,90 @@ test('caret at token boundary preserved', async t => {
     )
     el.remove()
 })
+
+test('caret after a newline that ends a span lands on the next line',
+    async t => {
+        // Typing ``` then Enter renders two newlines inside the fence
+        // span. When the span is a block, as in the demo, the next
+        // character must not land on the fence line.
+        const unstyle = useStylesheet()
+        const block = document.createElement('style')
+        block.textContent =
+            '#caret-span-newline .md-fenced-code { display: block }'
+        document.head.appendChild(block)
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="caret-span-newline"></markdown-area>'
+        )
+        const el = await waitFor('#caret-span-newline') as MdArea
+        const frames = async () => {
+            await new Promise(r => requestAnimationFrame(r))
+            await new Promise(r => requestAnimationFrame(r))
+        }
+        el.focus()
+        userEdit('insertText', false, '```')
+        await frames()
+        userEdit('insertLineBreak')
+        await frames()
+        userEdit('insertText', false, 'x')
+
+        t.equal(el.value, '```\nx', 'the character starts line two')
+        t.equal(el.selectionStart, 5, 'the caret follows it')
+        el.remove()
+        block.remove()
+        unstyle()
+    })
+
+test('caret restored after a newline that ends a block span',
+    async t => {
+        // A heading span ends with its newline. When the span is a
+        // block, a caret restored to the end of that text is drawn
+        // before the newline, so typing landed on the heading line.
+        const unstyle = useStylesheet()
+        const block = document.createElement('style')
+        block.textContent =
+            '#caret-block-end .md-heading { display: block }'
+        document.head.appendChild(block)
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="caret-block-end"></markdown-area>'
+        )
+        const el = await waitFor('#caret-block-end') as MdArea
+        el.value = '# a\nb'
+        el.focus()
+        el.setSelectionRange(4, 4)
+        userEdit('insertText', false, 'x')
+
+        t.equal(el.value, '# a\nxb', 'the character starts line two')
+        el.remove()
+        block.remove()
+        unstyle()
+    })
+
+test('forward Delete removes the last character of an unclosed fence',
+    async t => {
+        // A block fence span, as in the demo, puts a character left
+        // outside it on its own line, where Delete cannot reach it.
+        const unstyle = useStylesheet()
+        const block = document.createElement('style')
+        block.textContent =
+            '#fence-last-char .md-fenced-code { display: block }'
+        document.head.appendChild(block)
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="fence-last-char"></markdown-area>'
+        )
+        const el = await waitFor('#fence-last-char') as MdArea
+        el.value = '```\n(>'
+        el.focus()
+        el.setSelectionRange(5, 5)
+        userEdit('forwardDelete')
+
+        t.equal(el.value, '```\n(', 'the last character is removed')
+        el.remove()
+        block.remove()
+        unstyle()
+    })
 
 test('supplementary Unicode character offsets', async t => {
     document.body.insertAdjacentHTML(
@@ -728,6 +1068,246 @@ test('composition flags prevent re-style during compose',
         el.remove()
     }
 )
+
+// -- An IME composition is left alone --
+
+function compose (el:Element, type:'start'|'end'):void {
+    el.dispatchEvent(new CompositionEvent(`composition${type}`, {
+        bubbles:true,
+    }))
+}
+
+async function twoFrames ():Promise<void> {
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    await new Promise(resolve => requestAnimationFrame(resolve))
+}
+
+async function composingHost (id:string, attrs = ''):Promise<MdArea> {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        `<markdown-area id="${id}" ${attrs}></markdown-area>`
+    )
+    const el = await waitFor(`#${id}`) as MdArea
+    el.focus()
+    return el
+}
+
+test('a re-style queued before a composition writes nothing',
+    async t => {
+        const el = await composingHost('compose-queued')
+        userEdit('insertText', false, '*')
+        compose(el, 'start')
+
+        const writes = new MutationObserver(() => {})
+        writes.observe(el, {
+            childList:true,
+            characterData:true,
+            subtree:true,
+        })
+        await twoFrames()
+        t.equal(writes.takeRecords().length, 0, 'no write while composing')
+        writes.disconnect()
+
+        compose(el, 'end')
+        await twoFrames()
+        t.ok(el.querySelector('span'), 're-styled after the composition')
+        el.remove()
+    }
+)
+
+test('maxlength waits for the composition to end', async t => {
+    const el = await composingHost('compose-max', 'maxlength="4"')
+    userEdit('insertText', false, 'ad')
+    el.setSelectionRange(1, 1)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    let inputs = 0
+    el.addEventListener('input', () => inputs++)
+
+    compose(el, 'start')
+    userEdit('insertText', false, 'xyz')
+    await twoFrames()
+    t.equal(el.value, 'axyzd', 'nothing is cut while composing')
+
+    compose(el, 'end')
+    t.equal(el.value, 'axyd', 'the composed text is cut at its end')
+    t.equal(el.selectionStart, 3, 'caret after the kept text')
+    t.equal(inputs, 2, 'the page hears of the cut')
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'ad', 'undo gives the value before')
+    el.dispatchEvent(redoKeyShift())
+    t.equal(el.value, 'axyd', 'no step over the limit')
+    el.remove()
+})
+
+const ABANDONED:[string, (el:MdArea) => void, (el:MdArea) => void][] = [
+    ['blur', el => el.blur(), () => {}],
+    ['disconnect', el => el.remove(), el => document.body.append(el)],
+    [
+        'disabled',
+        el => el.setAttribute('disabled', ''),
+        el => el.removeAttribute('disabled'),
+    ],
+    [
+        'readonly',
+        el => el.setAttribute('readonly', ''),
+        el => el.removeAttribute('readonly'),
+    ],
+]
+
+for (const [how, lose, regain] of ABANDONED) {
+    test(`a composition abandoned by ${how} is over`, async t => {
+        const el = await composingHost(`compose-lost-${how}`)
+        compose(el, 'start')
+        lose(el)
+        await twoFrames()
+        regain(el)
+        await twoFrames()
+
+        el.focus()
+        el.setSelectionRange(0, 0)
+        document.execCommand('insertText', false, '- a\n**b**')
+        t.equal(el.value, '- a\n**b**', 'script insert keeps newlines')
+        await twoFrames()
+        t.ok(el.querySelector('span'), 're-styled')
+
+        el.setSelectionRange(3, 3)
+        el.dispatchEvent(new KeyboardEvent('keydown', {
+            key:'Enter',
+            bubbles:true,
+            cancelable:true,
+        }))
+        t.equal(el.value, '- a\n- \n**b**', 'Enter continues the list')
+        el.remove()
+    })
+}
+
+for (const max of [2, 100]) {
+    test(`abandoning a composition leaves focus, maxlength ${max}`,
+        async t => {
+            const el = await composingHost(
+                `compose-focus-${max}`,
+                `maxlength="${max}"`
+            )
+            const other = document.createElement('button')
+            document.body.append(other)
+            compose(el, 'start')
+            userEdit('insertText', false, '**a**')
+            other.focus()
+            t.equal(document.activeElement, other, 'focus stays at once')
+            await twoFrames()
+            t.equal(document.activeElement, other, 'and after the re-style')
+            t.equal(el.value, '**a**'.slice(0, max), 'the value is cut')
+            t.equal(el.selectionStart, Math.min(max, 5), 'caret is kept')
+            other.remove()
+            el.remove()
+        }
+    )
+}
+
+test('a composition abandoned over maxlength is cut', async t => {
+    const el = await composingHost('compose-lost-max', 'maxlength="2"')
+    compose(el, 'start')
+    userEdit('insertText', false, 'abc')
+    el.blur()
+    t.equal(el.value, 'ab', 'cut when the composition is lost')
+    el.remove()
+})
+
+// -- A committed composition is one undo step --
+
+/**
+ * One update as an IME sends it: the browser replaces the composed range
+ * and fires `input` with `insertCompositionText`.
+ */
+function imeUpdate (el:MdArea, from:number, text:string):void {
+    el.setSelectionRange(from, el.selectionEnd)
+    const swallow = (e:Event) => e.stopImmediatePropagation()
+    window.addEventListener('input', swallow, { capture:true })
+    userEdit('insertText', false, text)
+    window.removeEventListener('input', swallow, { capture:true })
+    el.dispatchEvent(new InputEvent('input', {
+        inputType:'insertCompositionText',
+        data:text,
+        bubbles:true,
+    }))
+}
+
+async function composeAfter (
+    id:string,
+    before:string,
+    updates:string[],
+):Promise<MdArea> {
+    const el = await composingHost(id)
+    userEdit('insertText', false, before)
+    await nextTask()
+    compose(el, 'start')
+    for (const text of updates) imeUpdate(el, before.length, text)
+    return el
+}
+
+test('a composition is one undo step', async t => {
+    const el = await composeAfter('compose-step', 'hi ', ['b', 'br', 'bro'])
+    compose(el, 'end')
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'hi ', 'one undo takes back the whole composition')
+    t.equal(el.selectionStart, 3, 'caret from before the composition')
+    el.dispatchEvent(redoKeyShift())
+    t.equal(el.value, 'hi bro', 'redo gives the committed text')
+    el.dispatchEvent(undoKey())
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, '', 'no partial string before it')
+    el.remove()
+})
+
+test('equal composition updates add no undo step', async t => {
+    const el = await composeAfter('compose-equal', '', ['a', 'a'])
+    compose(el, 'end')
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, '', 'one undo')
+    el.dispatchEvent(redoKeyShift())
+    t.equal(el.value, 'a', 'one redo')
+    el.remove()
+})
+
+test('history commands wait for the composition to end', async t => {
+    const el = await composeAfter('compose-undo', 'x ', ['b', 'br'])
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'x br', 'undo key does nothing while composing')
+    t.ok(historyCommand(el, 'historyUndo'), 'native undo is cancelled')
+    t.equal(el.value, 'x br', 'historyUndo does nothing while composing')
+    const bold = new KeyboardEvent('keydown', {
+        key:'b',
+        ctrlKey:true,
+        bubbles:true,
+        cancelable:true,
+    })
+    el.dispatchEvent(bold)
+    t.equal(el.value, 'x br', 'no formatting while composing')
+    compose(el, 'end')
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'x ', 'undo after it takes back the composition')
+    el.remove()
+})
+
+for (const [how, lose, regain] of ABANDONED) {
+    test(`undo after a composition abandoned by ${how}`, async t => {
+        const el = await composeAfter(
+            `compose-undo-${how}`,
+            'x ',
+            ['b', 'br'],
+        )
+        lose(el)
+        await twoFrames()
+        regain(el)
+        await twoFrames()
+        el.focus()
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'x ', 'back to the value before it')
+        el.dispatchEvent(redoKeyShift())
+        t.equal(el.value, 'x br', 'redo gives what was left')
+        el.remove()
+    })
+}
 
 // -- Ticket 02: hydration of server-rendered markup --
 
@@ -1030,6 +1610,144 @@ test('fieldset-disabled host is not editable', async t => {
     form.remove()
 })
 
+// -- locked hosts --
+
+function scriptHost (id:string, attrs:string[] = []):MdAreaValidity {
+    const el = document.createElement('markdown-area') as
+        unknown as MdAreaValidity
+    el.id = id
+    for (const attr of attrs) el.setAttribute(attr, '')
+    return el
+}
+
+/** Focus the host and try a page's edit at its start. */
+function tryScriptInsert (el:MdAreaValidity):void {
+    el.focus()
+    el.setSelectionRange(0, 0)
+    document.execCommand('insertText', false, 'nope')
+}
+
+function lockedOut (t:Test, el:MdAreaValidity, what:string):void {
+    t.equal(el.hasAttribute('contenteditable'), false,
+        `${what}: not contenteditable`)
+    t.equal(el.getAttribute('tabindex'), null, `${what}: no tabindex`)
+    tryScriptInsert(el)
+    t.equal(el.value, '', `${what}: a script insert changes nothing`)
+}
+
+test('a host disabled before it connects is locked', async t => {
+    const el = scriptHost('lock-dis', ['disabled'])
+    document.body.appendChild(el)
+    lockedOut(t, el, 'disabled before connect')
+
+    el.remove()
+    await nextTask()
+    document.body.appendChild(el)
+    lockedOut(t, el, 're-inserted while disabled')
+    el.remove()
+
+    const both = scriptHost('lock-dis-ro', ['disabled', 'readonly'])
+    document.body.appendChild(both)
+    lockedOut(t, both, 'disabled and readonly')
+    both.remove()
+
+    const fieldset = document.createElement('fieldset')
+    fieldset.disabled = true
+    document.body.appendChild(fieldset)
+    const inside = scriptHost('lock-fs')
+    fieldset.appendChild(inside)
+    lockedOut(t, inside, 'connected in a disabled fieldset')
+    fieldset.remove()
+})
+
+test('readonly added while the host is detached locks it', async t => {
+    const el = scriptHost('lock-ro-detached')
+    document.body.appendChild(el)
+    el.remove()
+    await nextTask()
+    el.setAttribute('readonly', '')
+    document.body.appendChild(el)
+
+    t.equal(el.hasAttribute('contenteditable'), false,
+        'not contenteditable')
+    t.equal(el.getAttribute('tabindex'), '0', 'has the element tabindex')
+    tryScriptInsert(el)
+    t.equal(el.value, '', 'a script insert changes nothing')
+    el.remove()
+})
+
+test('readonly refuses an edit made in the same task', async t => {
+    const el = scriptHost('lock-ro-task')
+    document.body.appendChild(el)
+    el.value = 'ab'
+    el.focus()
+    el.setSelectionRange(2, 2)
+    await nextTask()
+
+    el.setAttribute('readonly', '')
+    document.execCommand('insertText', false, 'XY')
+    t.equal(el.value, 'ab', 'a script insert changes nothing')
+    userEdit('insertText', false, 'Z')
+    t.equal(el.value, 'ab', 'a native edit changes nothing')
+
+    el.removeAttribute('readonly')
+    el.focus()
+    el.setSelectionRange(2, 2)
+    document.execCommand('insertText', false, 'c')
+    t.equal(el.value, 'abc', 'editable again in the same task')
+    el.remove()
+})
+
+test('constraint attributes update validity in the same task', t => {
+    const el = scriptHost('lock-constraints')
+    document.body.appendChild(el)
+
+    el.setAttribute('required', '')
+    t.equal(el.validity.valueMissing, true, 'required')
+    el.removeAttribute('required')
+    t.equal(el.validity.valueMissing, false, 'required removed')
+
+    el.value = 'abc'
+    el.setAttribute('minlength', '5')
+    t.equal(el.validity.tooShort, true, 'minlength')
+    el.removeAttribute('minlength')
+    t.equal(el.validity.tooShort, false, 'minlength removed')
+
+    el.setAttribute('maxlength', '2')
+    t.equal(el.validity.tooLong, true, 'maxlength')
+    el.setAttribute('maxlength', '9')
+    t.equal(el.validity.tooLong, false, 'maxlength raised')
+    el.remove()
+})
+
+test('the element tabindex stays its own across a re-insert', async t => {
+    const el = scriptHost('lock-own-tab', ['readonly'])
+    document.body.appendChild(el)
+    el.remove()
+    await nextTask()
+    document.body.appendChild(el)
+    t.equal(el.getAttribute('tabindex'), '0', 'readonly has a tabindex')
+
+    el.removeAttribute('readonly')
+    await nextTask()
+    t.equal(el.getAttribute('tabindex'), null, 'gone once writable')
+    el.remove()
+})
+
+test('an author tabindex survives a re-insert', async t => {
+    const el = scriptHost('lock-author-tab', ['readonly'])
+    document.body.appendChild(el)
+    el.remove()
+    await nextTask()
+    // Written while detached, over the element's own.
+    el.setAttribute('tabindex', '0')
+    document.body.appendChild(el)
+    el.removeAttribute('readonly')
+    await nextTask()
+    t.equal(el.getAttribute('tabindex'), '0', 'the page tabindex stays')
+    el.remove()
+})
+
 // -- readonly --
 
 test('readonly host rejects user edits', async t => {
@@ -1132,6 +1850,57 @@ test('form.reset() restores stored default value', async t => {
     )
     form.remove()
 })
+
+test('undo after form.reset() and an edit gives the reset value',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<form id="reset-undo-form">' +
+                '<markdown-area id="reset-undo" name="r">' +
+                    'D' +
+                '</markdown-area>' +
+            '</form>'
+        )
+
+        const el = await waitFor('#reset-undo') as MdArea
+        const form = document.getElementById('reset-undo-form') as
+            HTMLFormElement
+        el.value = 'A'
+        el.focus()
+        el.setSelectionRange(1, 1)
+        document.execCommand('insertText', false, 'b')
+        form.reset()
+        el.setSelectionRange(1, 1)
+        document.execCommand('insertText', false, 'c')
+        t.equal(el.value, 'Dc', 'edited after reset')
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'D', 'undo gives the value reset left')
+        form.remove()
+    })
+
+test('undo after a state restore and an edit gives the restored value',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<form id="restore-undo-form">' +
+                '<markdown-area id="restore-undo" name="r">' +
+                    'orig' +
+                '</markdown-area>' +
+            '</form>'
+        )
+
+        const el = await waitFor('#restore-undo') as MdArea
+        ;(el as any).formStateRestoreCallback('restored', 'restore')
+        el.focus()
+        el.setSelectionRange(8, 8)
+        document.execCommand('insertText', false, 'X')
+        t.equal(el.value, 'restoredX', 'edited after restore')
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'restored', 'undo gives the restored value')
+        document.getElementById('restore-undo-form')!.remove()
+    })
 
 test('form.reset() uses updated defaultValue', async t => {
     document.body.insertAdjacentHTML(
@@ -1275,6 +2044,33 @@ test('formStateRestoreCallback restores value', async t => {
         events.length,
         0,
         'no events from restore callback'
+    )
+    form.remove()
+})
+
+test('formStateRestoreCallback keeps a leading newline', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<form id="restore-newline-form">' +
+            '<markdown-area id="restore-newline" name="r">' +
+                'x' +
+            '</markdown-area>' +
+        '</form>'
+    )
+
+    const el = await waitFor('#restore-newline') as MdArea
+    const form = document.getElementById('restore-newline-form') as
+        HTMLFormElement
+
+    // A user can type a newline at the start, so the saved state can
+    // start with one. Restoring it must give the same value back.
+    ;(el as any).formStateRestoreCallback('\nrestored', 'restore')
+
+    t.equal(el.value, '\nrestored', 'leading newline kept')
+    t.equal(
+        new FormData(form).get('r'),
+        '\nrestored',
+        'FormData holds the restored state'
     )
     form.remove()
 })
@@ -2029,6 +2825,51 @@ test('maxlength produces tooLong for programmatic value',
     }
 )
 
+// A textarea reads these by the HTML rules for non-negative integers,
+// and an invalid one sets no limit.
+const LENGTH_ATTRS = ['1', '3', '-1', '', 'abc', ' 3', '3abc', '+3', '3.5',
+    '\t3', '0', '-0', ' 3', '  -2']
+
+test('maxlength and minlength values read as a textarea reads them',
+    async t => {
+        let n = 0
+        for (const attr of ['maxlength', 'minlength']) {
+            for (const v of LENGTH_ATTRS) {
+                const ta = document.createElement('textarea')
+                ta.setAttribute(attr, v)
+                const limit = attr === 'maxlength' ?
+                    ta.maxLength :
+                    ta.minLength
+                document.body.appendChild(ta)
+                ta.focus()
+                userEdit('insertText', false, 'abcd')
+                const typed = ta.value
+                ta.remove()
+
+                const id = `length-attr-${n++}`
+                document.body.insertAdjacentHTML(
+                    'beforeend',
+                    `<markdown-area id="${id}"></markdown-area>`
+                )
+                const el = await waitFor('#' + id) as MdAreaValidity
+                el.setAttribute(attr, v)
+                el.focus()
+                userEdit('insertText', false, 'abcd')
+                const name = `${attr}=${JSON.stringify(v)}`
+                t.equal(el.value, typed, `${name}: typed text`)
+
+                el.value = 'ab'
+                const flag = attr === 'maxlength' ? 'tooLong' : 'tooShort'
+                const limited = limit >= 0 && (attr === 'maxlength' ?
+                    limit < 2 :
+                    limit > 2)
+                t.equal(el.validity[flag], limited, `${name}: ${flag}`)
+                el.remove()
+            }
+        }
+    }
+)
+
 test('changing constraint attributes recomputes validity',
     async t => {
         document.body.insertAdjacentHTML(
@@ -2065,6 +2906,81 @@ test('changing constraint attributes recomputes validity',
         el.remove()
     }
 )
+
+// `internals` is private to the host, so the instance is taken as the
+// host attaches it.
+async function hostWithInternals (id:string, attrs:string) {
+    const attach = HTMLElement.prototype.attachInternals
+    const attached = new Map<HTMLElement, ElementInternals>()
+    HTMLElement.prototype.attachInternals = function () {
+        const internals = attach.call(this)
+        attached.set(this, internals)
+        return internals
+    }
+
+    try {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            `<markdown-area id="${id}" ${attrs}></markdown-area>`
+        )
+        const el = await waitFor(`#${id}`) as MdAreaValidity
+        return { el, internals:attached.get(el)! }
+    } finally {
+        HTMLElement.prototype.attachInternals = attach
+    }
+}
+
+test('a required host is exposed as required', async t => {
+    const { el, internals } =
+        await hostWithInternals('aria-req', 'required')
+
+    t.equal(internals.ariaRequired, 'true', 'required on setup')
+    el.remove()
+})
+
+test('a readonly host is exposed as read-only', async t => {
+    const { el, internals } =
+        await hostWithInternals('aria-ro', 'readonly')
+
+    t.equal(internals.ariaReadOnly, 'true', 'read-only on setup')
+    el.remove()
+})
+
+test('the read-only state follows the readonly attribute', async t => {
+    const { el, internals } =
+        await hostWithInternals('aria-ro-change', '')
+
+    t.equal(internals.ariaReadOnly, 'false', 'editable on setup')
+
+    el.setAttribute('readonly', '')
+    await new Promise(r => setTimeout(r, 0))
+    t.equal(internals.ariaReadOnly, 'true', 'read-only once added')
+
+    el.removeAttribute('readonly')
+    await new Promise(r => setTimeout(r, 0))
+    t.equal(internals.ariaReadOnly, 'false', 'cleared on removal')
+    el.remove()
+})
+
+test('the required state follows the required attribute', async t => {
+    const { el, internals } =
+        await hostWithInternals('aria-req-change', '')
+
+    t.equal(internals.ariaRequired, 'false', 'not required on setup')
+
+    el.setAttribute('required', '')
+    await new Promise(r => setTimeout(r, 0))
+    t.equal(internals.ariaRequired, 'true', 'required once added')
+
+    el.removeAttribute('required')
+    await new Promise(r => setTimeout(r, 0))
+    t.equal(internals.ariaRequired, 'false', 'cleared on removal')
+
+    el.setAttribute('required', '')
+    await new Promise(r => setTimeout(r, 0))
+    t.equal(internals.ariaRequired, 'true', 'required when re-added')
+    el.remove()
+})
 
 test('checkValidity fires invalid event when invalid',
     async t => {
@@ -2283,6 +3199,154 @@ test('pasting beyond maxlength is truncated', async t => {
         'paste truncated to available length'
     )
     el.remove()
+})
+
+test('an edit truncated by maxlength is an undo step', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="max-undo" maxlength="4">' +
+        '</markdown-area>'
+    )
+
+    const el = await waitFor('#max-undo') as MdAreaValidity
+    el.focus()
+    document.execCommand('insertText', false, 'ab')
+    document.execCommand('insertText', false, 'cdef')
+    t.equal(el.value, 'abcd', 'truncated')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'ab', 'undo gives the value before the edit')
+    el.dispatchEvent(redoKeyShift())
+    t.equal(el.value, 'abcd', 'redo gives the truncated value')
+    el.remove()
+})
+
+type Edit = { value:string; start:number; end:number }
+
+/**
+ * Run a browser edit on a focused `<textarea>` with the same maxlength,
+ * the model for how a limit treats user input.
+ */
+function textareaEdit (
+    max:number,
+    before:Edit,
+    command:string,
+    text?:string,
+):Edit {
+    const ta = document.createElement('textarea')
+    ta.maxLength = max
+    document.body.appendChild(ta)
+    ta.value = before.value
+    ta.focus()
+    ta.setSelectionRange(before.start, before.end)
+    userEdit(command, false, text)
+    const after = {
+        value:ta.value,
+        start:ta.selectionStart,
+        end:ta.selectionEnd,
+    }
+    ta.remove()
+    return after
+}
+
+// [maxlength, value, selection start, end, command, text]
+const LIMITED_EDITS:[number, string, number, number, string, string?][] = [
+    // Typed before the end, the cut text is from the input.
+    [3, 'ab', 0, 0, 'insertText', 'xy'],
+    [3, 'ab', 1, 1, 'insertText', 'bx'],
+    [3, ' a', 0, 0, 'insertText', ' a'],
+    // A value set by script is kept longer than the limit.
+    [2, 'abcd', 4, 4, 'delete'],
+    [2, 'abcd', 0, 0, 'forwardDelete'],
+    [2, 'abcd', 4, 4, 'insertText', 'x'],
+    [2, 'abcd', 1, 3, 'insertText', 'x'],
+    // A surrogate pair is not split.
+    [3, 'aa', 2, 2, 'insertText', '\u{1F600}'],
+]
+
+// Text typed over a selection all counts, even where it repeats the
+// selected text. Telling it apart takes the selection from before the
+// edit, which a typed edit gets at `beforeinput`, and `userEdit` does
+// not fire that, so these are not typed at once.
+const LIMITED_REPLACEMENTS:typeof LIMITED_EDITS = [
+    [1, 'abcd', 0, 3, 'insertText', 'a'],
+    [2, 'abcd', 0, 2, 'insertText', 'ax'],
+]
+
+test('maxlength limits an edit as it limits a textarea', async t => {
+    type Run = (c:string, u:boolean, v?:string) => boolean
+    // Typed at once: before the `selectionchange` of the caret move.
+    const runs:[string, Run, boolean][] = [
+        ['typed', userEdit, true],
+        ['typed at once', userEdit, false],
+        ['script', (c, u, v) => document.execCommand(c, u, v), true],
+    ]
+    const cases = [
+        ...LIMITED_EDITS.map(c => [c, true] as const),
+        ...LIMITED_REPLACEMENTS.map(c => [c, false] as const),
+    ]
+    let n = 0
+    for (const [[max, value, start, end, command, text], atOnce] of cases) {
+        for (const [how, run, settle] of runs) {
+            if (!settle && !atOnce) continue
+            const id = `max-edit-${n++}`
+            document.body.insertAdjacentHTML(
+                'beforeend',
+                `<markdown-area id="${id}" maxlength="${max}">` +
+                '</markdown-area>'
+            )
+            const el = await waitFor('#' + id) as MdAreaValidity
+            el.value = value
+            el.focus()
+            el.setSelectionRange(start, end)
+            if (settle) await selectionSettled()
+            run(command, false, text)
+            // Read before the textarea takes the focus.
+            const got = {
+                value:el.value,
+                start:el.selectionStart,
+                end:el.selectionEnd,
+            }
+            el.remove()
+
+            const want = textareaEdit(max, { value, start, end }, command,
+                text)
+            const name = how + ' ' +
+                JSON.stringify([max, value, start, end, command, text])
+            t.deepEqual(got, want, name)
+        }
+    }
+})
+
+// A deletion can join the two halves around it into one character,
+// which the cut must not take for inserted text.
+test('maxlength keeps a pair that a deletion joined', async t => {
+    // [value, selection start, end, command, text]
+    const cases:[string, number, number, string, string?][] = [
+        ['aa\ud83daa\ude00', 3, 5, 'insertText', ' '],
+        ['aa\ud83daa\ude00', 3, 5, 'delete'],
+        ['aa\ud83dx\ude00', 4, 4, 'delete'],
+        ['aa\ud83dx\ude00', 3, 3, 'forwardDelete'],
+    ]
+    const runs = [
+        ['typed', userEdit],
+        ['script', (c:string, u:boolean, v?:string) => {
+            return document.execCommand(c, u, v)
+        }],
+    ] as const
+    for (const [value, start, end, command, text] of cases) {
+        for (const [how, run] of runs) {
+            const el = await scriptEditHost(value, start, end)
+            el.setAttribute('maxlength', '0')
+            await selectionSettled()
+
+            run(command, false, text)
+
+            t.equal(el.value, 'aa\u{1F600}',
+                `${how} ${command} at ${start}: the pair stays`)
+            el.remove()
+        }
+    }
 })
 
 test('replacing selection with maxlength uses available room',
@@ -2544,6 +3608,118 @@ test('historyUndo/historyRedo beforeinput uses same history',
     }
 )
 
+test('undo and redo recompute validity', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="hist-validity" required minlength="3">' +
+            '</markdown-area>'
+    )
+    const el = await waitFor('#hist-validity') as MdAreaValidity
+    el.focus()
+    userEdit('insertText', false, 'a')
+
+    el.dispatchEvent(undoKey())
+    t.ok(el.validity.valueMissing, 'valueMissing after undo')
+    t.ok(!el.validity.tooShort, 'not tooShort after undo')
+
+    el.dispatchEvent(redoKeyY())
+    t.ok(!el.validity.valueMissing, 'not valueMissing after redo')
+    t.ok(el.validity.tooShort, 'tooShort after redo')
+
+    el.removeAttribute('minlength')
+    el.select()
+    userEdit('delete')
+    el.setAttribute('maxlength', '0')
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'a', 'undo restores a value over maxlength')
+    t.ok(el.validity.tooLong, 'tooLong after undo')
+    el.dispatchEvent(redoKeyY())
+    t.ok(!el.validity.tooLong, 'not tooLong after redo')
+    t.ok(el.validity.valueMissing, 'valueMissing after redo')
+    el.remove()
+})
+
+test('Ctrl or Meta+Shift+Z redoes when the key is "Z"', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    document.execCommand('insertText', false, 'a')
+    document.execCommand('insertText', false, 'b')
+
+    for (const mod of ['ctrlKey', 'metaKey']) {
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'a', 'undone')
+        el.dispatchEvent(new KeyboardEvent('keydown', {
+            key:'Z',
+            shiftKey:true,
+            [mod]:true,
+            bubbles:true,
+            cancelable:true,
+        }))
+        t.equal(el.value, 'ab', `redone with ${mod}`)
+    }
+    el.remove()
+})
+
+function historyCommand (
+    el:HTMLElement,
+    inputType:'historyUndo'|'historyRedo',
+):boolean {
+    const event = new InputEvent('beforeinput', {
+        inputType,
+        bubbles:true,
+        cancelable:true,
+    })
+    el.dispatchEvent(event)
+    return event.defaultPrevented
+}
+
+function nextTask ():Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, 0))
+}
+
+test('history beforeinput does nothing on a locked host', async t => {
+    for (const lock of ['readonly', 'disabled']) {
+        const el = await scriptEditHost('', 0, 0)
+        document.execCommand('insertText', false, 'one')
+        document.execCommand('insertText', false, 'two')
+        historyCommand(el, 'historyUndo')
+        await nextTask()
+        el.setAttribute(lock, '')
+        const inputs = countInputs(el)
+
+        historyCommand(el, 'historyUndo')
+        t.equal(el.value, 'one', `${lock} host is not undone`)
+        historyCommand(el, 'historyRedo')
+        t.equal(el.value, 'one', `${lock} host is not redone`)
+        t.equal(inputs(), 0, `no input event on a ${lock} host`)
+        el.remove()
+    }
+})
+
+test('history events in one task move the history one step',
+    async t => {
+        const el = await scriptEditHost('', 0, 0)
+        for (const text of ['a', 'b', 'c']) {
+            document.execCommand('insertText', false, text)
+        }
+
+        t.ok(historyCommand(el, 'historyUndo'), 'first is cancelled')
+        await Promise.resolve()
+        t.ok(historyCommand(el, 'historyUndo'), 'repeat is cancelled')
+        t.equal(el.value, 'ab', 'one step back for one task')
+        await nextTask()
+        historyCommand(el, 'historyUndo')
+        t.equal(el.value, 'a', 'a second step in the next task')
+
+        await nextTask()
+        historyCommand(el, 'historyRedo')
+        historyCommand(el, 'historyRedo')
+        t.equal(el.value, 'ab', 'one step forward for one task')
+        await nextTask()
+        historyCommand(el, 'historyRedo')
+        t.equal(el.value, 'abc', 'a second step in the next task')
+        el.remove()
+    })
+
 test('readonly host barred from constraint validation',
     async t => {
         document.body.insertAdjacentHTML(
@@ -2639,6 +3815,50 @@ test('rejected input at maxlength fires no input event',
     }
 )
 
+test('a formatting unwrap applies over maxlength, a wrap does not',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="unwrap-over-max" maxlength="0">' +
+            '</markdown-area>'
+        )
+        const el = await waitFor('#unwrap-over-max') as MdArea
+        const events:Event[] = []
+        el.addEventListener('input', (e) => events.push(e))
+
+        const press = (
+            value:string, start:number, end:number, key:string
+        ) => {
+            el.value = value
+            el.focus()
+            el.setSelectionRange(start, end)
+            events.length = 0
+            el.dispatchEvent(new KeyboardEvent('keydown', {
+                key, ctrlKey:true, bubbles:true, cancelable:true,
+            }))
+            return [
+                el.value,
+                el.selectionStart,
+                el.selectionEnd,
+                events.length,
+            ]
+        }
+
+        t.deepEqual(press('****x', 2, 2, 'b'), ['x', 0, 0, 1],
+            'an empty pair is removed')
+        t.deepEqual(press('***', 1, 1, 'i'), ['*', 0, 0, 1],
+            'an unwrap still over the limit applies')
+        t.deepEqual(press('__abc__', 2, 5, 'u'), ['abc', 0, 3, 1],
+            'a wrapped selection is unwrapped')
+        t.deepEqual(press('abc', 0, 3, 'b'), ['abc', 0, 3, 0],
+            'a wrap of an over-long value is refused')
+        el.setAttribute('maxlength', '6')
+        t.deepEqual(press('abc', 0, 3, 'b'), ['abc', 0, 3, 0],
+            'a wrap that would pass the limit is refused')
+        el.remove()
+    }
+)
+
 test('continuous typing undoes as one group', async t => {
     document.body.insertAdjacentHTML(
         'beforeend',
@@ -2647,9 +3867,8 @@ test('continuous typing undoes as one group', async t => {
 
     const el = await waitFor('#group-type') as MdArea
     el.focus()
-    document.execCommand('insertText', false, 'a')
-    document.execCommand('insertText', false, 'b')
-    document.execCommand('insertText', false, 'c')
+    typeChars('abc')
+    t.equal(el.value, 'abc', 'typed')
 
     el.dispatchEvent(undoKey())
 
@@ -3429,7 +4648,10 @@ test('Enter on empty ordered item removes marker',
     }
 )
 
-test('Enter on empty task item removes marker',
+// `marked` reads a bare `- [ ] ` as a plain item with the text `[ ]`
+// (faults/list-enter-continues-where-marked-sees-no-item.md), so Enter
+// continues it, and the next Enter, on the empty `- `, ends the list.
+test('Enter on a bare task box continues, then ends the list',
     async t => {
         document.body.insertAdjacentHTML(
             'beforeend',
@@ -3451,11 +4673,12 @@ test('Enter on empty task item removes marker',
         )
 
         el.dispatchEvent(enterKey())
+        t.equal(el.value, '- [x] done\n- [ ] \n- ',
+            'a bare box is continued as a plain item')
 
-        t.ok(
-            !el.value.includes('[ ] '),
-            'empty task marker removed'
-        )
+        el.dispatchEvent(enterKey())
+        t.equal(el.value, '- [x] done\n- [ ] \n',
+            'the empty item is removed')
         el.remove()
     }
 )
@@ -3548,6 +4771,83 @@ test('Enter inside fenced code does not continue list',
             false,
             'Enter not prevented in fenced code'
         )
+        el.remove()
+    }
+)
+
+/** Press Enter at the end of `value`; return whether it was handled. */
+async function enterAtEnd (el:MdArea, value:string):Promise<boolean> {
+    el.value = value
+    el.focus()
+    el.setSelectionRange(value.length, value.length)
+    // Let `selectionchange` record the caret, as a user's would be.
+    await new Promise(r => setTimeout(r, 0))
+    const ev = enterKey()
+    el.dispatchEvent(ev)
+    return ev.defaultPrevented
+}
+
+test('Enter at column 0 of a quoted fenced line continues no list',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="list-fence-column-zero"></markdown-area>'
+        )
+        const el = await waitFor('#list-fence-column-zero') as MdArea
+        const value = '> ```\n> - a'
+        el.value = value
+        el.focus()
+        el.setSelectionRange(6, 6)
+        await new Promise(r => setTimeout(r, 0))
+        const ev = enterKey()
+        el.dispatchEvent(ev)
+        t.equal(ev.defaultPrevented, false, 'Enter was left to the browser')
+        t.equal(el.value, value, 'no marker was added')
+        el.remove()
+    }
+)
+
+test('Enter in a fence opened inside a list item adds no marker',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="list-fence-in-item"></markdown-area>'
+        )
+        const el = await waitFor('#list-fence-in-item') as MdArea
+        const value = '- ```\n  - a'
+        const handled = await enterAtEnd(el, value)
+        t.equal(handled, false, 'Enter is left to the browser')
+        t.equal(el.value, value, 'no list marker in the code')
+        el.remove()
+    }
+)
+
+test('Enter after an indented code line with a fence continues the list',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="list-fence-indented"></markdown-area>'
+        )
+        const el = await waitFor('#list-fence-indented') as MdArea
+        const value = '    ```\n- a'
+        const handled = await enterAtEnd(el, value)
+        t.equal(handled, true, 'Enter continues the list')
+        t.equal(el.value, value + '\n- ', 'a new item follows')
+        el.remove()
+    }
+)
+
+test('an indented fence line does not close a fence for Enter',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="list-fence-close"></markdown-area>'
+        )
+        const el = await waitFor('#list-fence-close') as MdArea
+        const value = '~~~\n    ~~~\n- a'
+        const handled = await enterAtEnd(el, value)
+        t.equal(handled, false, 'Enter is left to the browser')
+        t.equal(el.value, value, 'no list marker in the code')
         el.remove()
     }
 )
@@ -4435,6 +5735,237 @@ test('setRangeText mode "preserve" preserves selection',
     }
 )
 
+test('setRangeText converts and checks offsets like a textarea',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="srt-offsets">' +
+            '</markdown-area>'
+        )
+
+        const el = await waitFor('#srt-offsets') as MdArea
+        const ta = document.createElement('textarea')
+        document.body.appendChild(ta)
+
+        // [start, end, selectMode] on 'abc' with the caret at 0
+        const cases:[number, number, string|undefined][] = [
+            // start > end throws IndexSizeError and changes nothing.
+            [2, 1, 'select'],
+            [99, 1, 'select'],
+            // A negative offset wraps to a large one, so this is
+            // start > end too.
+            [-1, 2, 'select'],
+            // Offsets past the end are clamped to the length.
+            [-1, -1, 'select'],
+            [1, 99, 'select'],
+            [99, 99, 'select'],
+            // Fractions are truncated and NaN is 0.
+            [1.7, 2.9, 'select'],
+            [NaN, NaN, 'select'],
+            // Used to throw from the caret restore after the write.
+            [-3, -1, undefined],
+        ]
+
+        function run (
+            x:MdArea|HTMLTextAreaElement,
+            [start, end, mode]:[number, number, string|undefined],
+        ):[string, number|null, number|null, string|null] {
+            let threw:string|null = null
+            try {
+                if (mode === undefined) {
+                    x.setRangeText('X', start, end)
+                } else {
+                    x.setRangeText(
+                        'X',
+                        start,
+                        end,
+                        mode as SelectionMode
+                    )
+                }
+            } catch (err) {
+                threw = (err as Error).name
+            }
+            return [x.value, x.selectionStart, x.selectionEnd, threw]
+        }
+
+        for (const c of cases) {
+            el.value = 'abc'
+            el.focus()
+            el.setSelectionRange(0, 0)
+            ta.value = 'abc'
+            ta.setSelectionRange(0, 0)
+            t.deepEqual(
+                run(el, c),
+                run(ta, c),
+                `${JSON.stringify(c.map(String))}: as a textarea`
+            )
+        }
+
+        ta.remove()
+        el.remove()
+    }
+)
+
+test('setRangeText mode "preserve" adjusts the selection like a textarea',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="srt-preserve-spec">' +
+            '</markdown-area>'
+        )
+
+        const el = await waitFor('#srt-preserve-spec') as MdArea
+        const ta = document.createElement('textarea')
+        document.body.appendChild(ta)
+
+        // [value, selection start, selection end, replacement, start, end]
+        const cases:[string, number, number, string, number, number][] = [
+            // A caret at the start of the range stays there.
+            ['', 0, 0, 'a', 0, 0],
+            ['abc', 1, 1, 'XY', 1, 2],
+            // A caret after the range moves by the change in length.
+            ['abc', 3, 3, '', 0, 1],
+            // The end moves on its own when only it is after the range.
+            ['abcdef', 0, 5, 'XY', 2, 3],
+            // An end inside the range goes to the end of the replacement.
+            ['abcdef', 0, 3, 'XYZ', 2, 4],
+            // A start inside the range goes to the start of it.
+            ['abcdef', 3, 6, '', 2, 4],
+        ]
+
+        for (const [value, s, e, text, from, to] of cases) {
+            el.value = value
+            el.focus()
+            el.setSelectionRange(s, e)
+            el.setRangeText(text, from, to)
+
+            ta.value = value
+            ta.setSelectionRange(s, e)
+            ta.setRangeText(text, from, to)
+
+            const label = JSON.stringify([value, s, e, text, from, to])
+            t.equal(el.value, ta.value, `${label}: value`)
+            t.deepEqual(
+                [el.selectionStart, el.selectionEnd],
+                [ta.selectionStart, ta.selectionEnd],
+                `${label}: selection`
+            )
+        }
+
+        ta.remove()
+        el.remove()
+    }
+)
+
+test('setRangeText with CR or CRLF selects like a textarea', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="srt-newlines"></markdown-area>'
+    )
+
+    const el = await waitFor('#srt-newlines') as MdArea
+    const ta = document.createElement('textarea')
+    document.body.appendChild(ta)
+
+    const values = ['', 'ab', '```', 'a\n\n', 'a\nb', 'x\ny\nz']
+    const texts = ['\r\n', '*\r\n', 'a\rb\r\n', '\r\nx', '\r', 'x\r',
+        '\r\r\n']
+    const modes:(SelectionMode|null)[] = [
+        null, 'select', 'start', 'end', 'preserve',
+    ]
+
+    let mismatches = 0
+    for (const value of values) {
+        const len = value.length
+        const ranges = [[0, 0], [0, Math.min(1, len)], [len, len],
+            [Math.min(1, len), len]]
+        for (const [a, b] of ranges) {
+            for (const text of texts) {
+                for (const mode of modes) {
+                    el.value = value
+                    el.focus()
+                    el.setSelectionRange(a, b)
+                    ta.value = value
+                    ta.setSelectionRange(a, b)
+                    if (mode === null) {
+                        el.setRangeText(text)
+                        ta.setRangeText(text)
+                    } else {
+                        el.setRangeText(text, a, b, mode)
+                        ta.setRangeText(text, a, b, mode)
+                    }
+                    const got = [el.value, el.selectionStart,
+                        el.selectionEnd]
+                    const want = [ta.value, ta.selectionStart,
+                        ta.selectionEnd]
+                    if (JSON.stringify(got) !== JSON.stringify(want)) {
+                        mismatches++
+                        t.deepEqual(got, want,
+                            JSON.stringify([value, a, b, text, mode]))
+                    }
+                }
+            }
+        }
+    }
+    t.equal(mismatches, 0, 'value and selection match a textarea')
+
+    ta.remove()
+    el.remove()
+})
+
+test('setRangeText CR replacement over "```" selects 0..2', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="srt-cr-fence"></markdown-area>'
+    )
+    const el = await waitFor('#srt-cr-fence') as MdArea
+    const ta = document.createElement('textarea')
+    document.body.appendChild(ta)
+
+    for (const x of [el, ta]) {
+        x.value = '```'
+        x.focus()
+        x.setSelectionRange(0, 1)
+        x.setRangeText('\r\n')
+    }
+    t.equal(el.value, ta.value, 'value as a textarea')
+    t.deepEqual([el.selectionStart, el.selectionEnd],
+        [ta.selectionStart, ta.selectionEnd], 'selection as a textarea')
+
+    ta.remove()
+    el.remove()
+})
+
+test('setRangeText rejects the arguments a textarea rejects', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="srt-reject"></markdown-area>'
+    )
+    const el = await waitFor('#srt-reject') as MdArea
+    const ta = document.createElement('textarea')
+    document.body.appendChild(ta)
+
+    const calls:[string, (x:any) => void][] = [
+        ['start without end', x => x.setRangeText('x', 0)],
+        ['empty mode', x => x.setRangeText('x', 0, 1, '')],
+        ['unknown mode', x => x.setRangeText('x', 0, 1, 'Select')],
+    ]
+    for (const [label, call] of calls) {
+        el.value = 'abc'
+        ta.value = 'abc'
+        let elErr:string|null = null
+        let taErr:string|null = null
+        try { call(el) } catch (err) { elErr = (err as Error).name }
+        try { call(ta) } catch (err) { taErr = (err as Error).name }
+        t.ok(taErr !== null, `${label}: the textarea throws`)
+        t.equal(elErr, taErr, `${label}: same exception`)
+        t.equal(el.value, 'abc', `${label}: value unchanged`)
+    }
+
+    ta.remove()
+    el.remove()
+})
+
 function formatKey (
     key:string,
 ):KeyboardEvent {
@@ -4882,6 +6413,57 @@ test('selectionStart/End clamp to value length',
             0,
             'negative selectionEnd clamped to 0'
         )
+        el.remove()
+    }
+)
+
+test('NaN and fractional offsets convert like a textarea',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="sel-convert">' +
+            '</markdown-area>'
+        )
+
+        const el = await waitFor('#sel-convert') as MdArea
+        const ta = document.createElement('textarea')
+        document.body.appendChild(ta)
+
+        type Target = MdArea|HTMLTextAreaElement
+        // Web IDL `unsigned long`: NaN is 0, fractions are truncated.
+        // Negative and infinite offsets are left out: the host clamps
+        // them (README), where a textarea wraps them or makes them 0.
+        const cases:[string, (x:Target) => void][] = [
+            ['selectionStart = NaN', x => { x.selectionStart = NaN }],
+            ['selectionEnd = NaN', x => { x.selectionEnd = NaN }],
+            ['selectionStart = 1.9', x => { x.selectionStart = 1.9 }],
+            ['setSelectionRange(NaN, 2)', x => {
+                x.setSelectionRange(NaN, 2)
+            }],
+            ['setSelectionRange(NaN, NaN)', x => {
+                x.setSelectionRange(NaN, NaN)
+            }],
+            ['setSelectionRange(1.9, 2.9)', x => {
+                x.setSelectionRange(1.9, 2.9)
+            }],
+        ]
+
+        for (const [label, act] of cases) {
+            el.value = 'abc'
+            el.focus()
+            el.setSelectionRange(0, 1)
+            ta.value = 'abc'
+            ta.setSelectionRange(0, 1)
+            act(el)
+            act(ta)
+            t.deepEqual(
+                [el.selectionStart, el.selectionEnd],
+                [ta.selectionStart, ta.selectionEnd],
+                `${label}: as a textarea`
+            )
+        }
+
+        ta.remove()
         el.remove()
     }
 )
@@ -5347,6 +6929,110 @@ test('Enter with caret right after marker keeps the item text',
     }
 )
 
+// faults/list-enter-continues-where-marked-sees-no-item.md
+test('Enter leaves lines that marked does not read as list items',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="list-not-item">' +
+            '</markdown-area>'
+        )
+        const el = await waitFor('#list-not-item') as MdArea
+
+        const cases:[string, number, number][] = [
+            ['* * *', 2, 3],
+            ['    - a', 7, 7],
+            ['1234567890. a', 13, 13],
+            ['para\n2. x', 9, 9],
+            ['<div>\n- [ ] ', 9, 9],
+            ['para\n- [ ] ', 7, 7],
+        ]
+        for (const [val, start, end] of cases) {
+            el.value = val
+            el.focus()
+            el.setSelectionRange(start, end)
+            await new Promise(r => setTimeout(r, 0))
+            const ev = enterKey()
+            el.dispatchEvent(ev)
+            t.equal(el.value, val, `${JSON.stringify(val)} unchanged`)
+            t.ok(!ev.defaultPrevented,
+                `${JSON.stringify(val)} Enter left to the browser`)
+        }
+        el.remove()
+    }
+)
+
+// faults/list-enter-continues-where-marked-sees-no-item.md: marked
+// reads `- [ ] ` as a plain item whose text is `[ ]`.
+test('Enter on a bare task box continues a plain item', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="list-bare-box"></markdown-area>'
+    )
+    const el = await waitFor('#list-bare-box') as MdArea
+    el.value = '- [ ] '
+    el.focus()
+    el.setSelectionRange(6, 6)
+    await new Promise(r => setTimeout(r, 0))
+    el.dispatchEvent(enterKey())
+    t.equal(el.value, '- [ ] \n- ', 'continued as a plain item')
+    el.remove()
+})
+
+// faults/list-enter-ignores-tab-after-marker.md
+test('Enter continues an item with a tab after its marker',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="list-tab-marker">' +
+            '</markdown-area>'
+        )
+        const el = await waitFor('#list-tab-marker') as MdArea
+
+        const cases:[string, number, string][] = [
+            ['-\t**', 2, '-\t\n- **'],
+            ['1.\t**', 3, '1.\t\n2. **'],
+            ['- [ ]\t**', 6, '- [ ]\t\n- [ ] **'],
+            ['*\tx', 3, '*\tx\n* '],
+            ['1.\tx', 4, '1.\tx\n2. '],
+            ['- [ ]\tx', 7, '- [ ]\tx\n- [ ] '],
+        ]
+        for (const [val, pos, expected] of cases) {
+            el.value = val
+            el.focus()
+            el.setSelectionRange(pos, pos)
+            await new Promise(r => setTimeout(r, 0))
+            el.dispatchEvent(enterKey())
+            t.equal(el.value, expected,
+                `${JSON.stringify(val)} continues`)
+        }
+        el.remove()
+    }
+)
+
+// faults/list-enter-continues-where-marked-sees-no-item.md: Enter adds
+// exactly one item. Here the new item would also take in the last line,
+// indented code until then, as an item of its own.
+test('Enter leaves an item whose new line changes the lines below',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="list-enter-below"></markdown-area>'
+        )
+        const el = await waitFor('#list-enter-below') as MdArea
+        const val = '-\tx\n  1. x\n\n    - c'
+        el.value = val
+        el.focus()
+        el.setSelectionRange(2, 2)
+        await new Promise(r => setTimeout(r, 0))
+        const ev = enterKey()
+        el.dispatchEvent(ev)
+        t.equal(el.value, val, 'value unchanged')
+        t.ok(!ev.defaultPrevented, 'Enter left to the browser')
+        el.remove()
+    }
+)
+
 test('list continuation entry stores the post-edit caret',
     async t => {
         document.body.insertAdjacentHTML(
@@ -5475,6 +7161,87 @@ test('author tabindex survives readonly and disabled toggles',
         )
         a.remove()
         b.remove()
+    }
+)
+
+test('a tabindex the page writes over the added one is kept',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="tab-over-a" readonly></markdown-area>' +
+            '<markdown-area id="tab-over-b" readonly></markdown-area>' +
+            '<markdown-area id="tab-over-c" readonly></markdown-area>'
+        )
+        const a = await waitFor('#tab-over-a') as MdArea
+        const b = await waitFor('#tab-over-b') as MdArea
+        const c = await waitFor('#tab-over-c') as MdArea
+        const flush = () => new Promise(r => setTimeout(r, 0))
+        t.equal(a.getAttribute('tabindex'), '0', 'readonly adds one')
+
+        // Both in the same task, before the observer runs.
+        a.setAttribute('tabindex', '-1')
+        a.removeAttribute('readonly')
+        await flush()
+        t.equal(
+            a.getAttribute('tabindex'),
+            '-1',
+            'removing readonly keeps the page tabindex'
+        )
+
+        b.setAttribute('tabindex', '2')
+        await flush()
+        b.setAttribute('disabled', '')
+        await flush()
+        t.equal(
+            b.getAttribute('tabindex'),
+            '2',
+            'disabling keeps the page tabindex'
+        )
+
+        // The page takes the added tabindex away, then writes its own.
+        c.removeAttribute('tabindex')
+        await flush()
+        c.setAttribute('tabindex', '-1')
+        await flush()
+        c.removeAttribute('readonly')
+        await flush()
+        t.equal(
+            c.getAttribute('tabindex'),
+            '-1',
+            'a tabindex written after removing the added one is kept'
+        )
+        a.remove()
+        b.remove()
+        c.remove()
+    }
+)
+
+test('readonly adds a tabindex again after the page removed it',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="tab-readd" readonly></markdown-area>'
+        )
+        const el = await waitFor('#tab-readd') as MdArea
+        const flush = () => new Promise(r => setTimeout(r, 0))
+
+        el.removeAttribute('tabindex')
+        await flush()
+        el.removeAttribute('readonly')
+        await flush()
+        t.equal(el.hasAttribute('tabindex'), false, 'none while editable')
+
+        el.setAttribute('readonly', '')
+        await flush()
+        t.equal(el.getAttribute('tabindex'), '0', 'readonly adds one')
+        el.removeAttribute('readonly')
+        await flush()
+        t.equal(
+            el.hasAttribute('tabindex'),
+            false,
+            'and removes it again'
+        )
+        el.remove()
     }
 )
 
@@ -6000,11 +7767,8 @@ test('empty value has no sentinel or extra elements',
         ) as MdArea
         t.equal(el.value, '', 'empty value')
         t.equal(el.textContent, '', 'empty textContent')
-        t.equal(
-            el.querySelector('br'),
-            null,
-            'no BR elements in empty host'
-        )
+        t.equal(innerBreaks(el), 0, 'no BR elements in empty host')
+        t.equal(contentNodes(el).length, 0, 'no content nodes')
         el.remove()
     }
 )
@@ -6403,6 +8167,50 @@ test('a js block re-colors when its grammar arrives', async t => {
     el.remove()
 })
 
+test('a highlighter subscribe that throws leaves later areas following',
+    async t => {
+        for (const id of ['hl-throw-first', 'hl-throw-second']) {
+            document.body.insertAdjacentHTML(
+                'beforeend',
+                `<markdown-area id="${id}"></markdown-area>`
+            )
+        }
+        const first = await waitFor('#hl-throw-first') as MdArea
+        const second = await waitFor('#hl-throw-second') as MdArea
+        first.value = HL_VALUE
+        second.value = HL_VALUE
+        await nextFrame()
+
+        // A real report reaches tapout's own `error` listener, which
+        // fails the run, so stand in for `reportError`.
+        const errors:unknown[] = []
+        const original = window.reportError
+        window.reportError = error => { errors.push(error) }
+
+        const failure = new Error('subscribe failed')
+        let thrown = false
+        useHighlighter({
+            highlight:code => `<i>${code}</i>`,
+            subscribe () {
+                if (!thrown) {
+                    thrown = true
+                    throw failure
+                }
+                return () => {}
+            }
+        })
+        await nextFrame()
+
+        t.ok(codeElements(second) > 0, 'the later area is re-styled')
+        t.equal(errors.length, 1, 'one error is reported')
+        t.equal(errors[0], failure, 'the thrown error is reported')
+
+        window.reportError = original
+        useHighlighter(null)
+        first.remove()
+        second.remove()
+    })
+
 test('value and textContent stay exact while a grammar arrives',
     async t => {
         const gate = gatedJsLoader()
@@ -6498,6 +8306,45 @@ test('a grammar arriving fires no input and adds no undo step',
 
         useHighlighter(null)
         el.remove()
+    })
+
+test('a throwing highlighter leaves the value and host editable',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="hl-throws"></markdown-area>'
+        )
+        const el = await waitFor('#hl-throws') as MdArea
+        const value = '```js\na\n```'
+        el.value = value
+        await nextFrame()
+
+        // A throw while installing reaches this call; one in the
+        // re-style frame would only reach `window`.
+        try {
+            useHighlighter({
+                highlight:() => {
+                    throw new Error('highlighter failed')
+                },
+            })
+            await nextFrame()
+
+            t.equal(el.value, value, 'value unchanged')
+            t.ok(el.isContentEditable, 'host stays editable')
+            t.equal(
+                serializeNodes(contentNodes(el)),
+                renderPreview(el.value),
+                'DOM matches the render'
+            )
+
+            el.value = value + '\nmore'
+            t.equal(el.textContent, value + '\nmore', 'value is writable')
+        } catch (err) {
+            t.fail(`threw: ${err}`)
+        } finally {
+            useHighlighter(null)
+            el.remove()
+        }
     })
 
 test('unlisted and failed languages stay plain and throw nothing',
@@ -6704,3 +8551,2655 @@ test('areas follow the installed highlighter only', async t => {
     t.equal(live[1].size, others, 'unsubscribed after removal')
     useHighlighter(null)
 })
+
+test('a host inserted again after teardown has one live setup',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="reinsert-host">a</markdown-area>'
+        )
+        const el = await waitFor('#reinsert-host') as MdArea
+        el.remove()
+        // teardown runs a microtask after removal
+        await Promise.resolve()
+        await Promise.resolve()
+        document.body.appendChild(el)
+        await new Promise(r => setTimeout(r, 0))
+
+        // The value setter clears the history of the setup that
+        // defined it; the shortcuts must use that same history.
+        el.value = 'ab'
+        el.focus()
+        el.setSelectionRange(0, 2)
+        el.dispatchEvent(formatKey('b'))
+        t.equal(el.value, '**ab**', 'formatted')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'ab', 'undo gives the value set last')
+        el.remove()
+    })
+
+test('a host inserted again keeps its value and default', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<form id="reinsert-form">' +
+            '<markdown-area id="reinsert-default" name="r">' +
+                'orig' +
+            '</markdown-area>' +
+        '</form>'
+    )
+    const el = await waitFor('#reinsert-default') as MdArea
+    const form = document.getElementById('reinsert-form') as
+        HTMLFormElement
+    el.focus()
+    el.setSelectionRange(0, 0)
+    document.execCommand('insertText', false, '\nnew ')
+    t.equal(el.value, '\nnew orig', 'edited')
+
+    el.remove()
+    // teardown runs a microtask after removal
+    await Promise.resolve()
+    await Promise.resolve()
+    form.appendChild(el)
+    await new Promise(r => setTimeout(r, 0))
+
+    t.equal(el.value, '\nnew orig', 'value kept')
+    t.equal(el.defaultValue, 'orig', 'default kept')
+    form.reset()
+    t.equal(el.value, 'orig', 'reset gives the default')
+    form.remove()
+})
+
+async function disconnectForTeardown (el:MdArea):Promise<void> {
+    el.remove()
+    await Promise.resolve()
+    await Promise.resolve()
+}
+
+test('undo and redo after reinsertion restore values and selections',
+    async t => {
+        const moved = await scriptEditHost('abcd', 1, 3)
+        document.execCommand('insertText', false, 'xy')
+        const control = await scriptEditHost('abcd', 1, 3)
+        document.execCommand('insertText', false, 'xy')
+
+        await disconnectForTeardown(moved)
+        document.body.appendChild(moved)
+        await waitFor(`#${moved.id}`)
+
+        for (const [key, value] of [
+            [undoKey, 'abcd'], [redoKeyShift, 'axyd'],
+        ] as const) {
+            control.focus()
+            control.dispatchEvent(key())
+            const { selectionStart, selectionEnd } = control
+            moved.focus()
+            moved.dispatchEvent(key())
+            t.equal(moved.value, value, 'value restored')
+            selectionIs(t, moved, selectionStart, selectionEnd,
+                'matches the connected history')
+        }
+        moved.remove()
+        control.remove()
+    })
+
+test('typing after reinsertion starts a new undo step', async t => {
+    const timeout = UndoHistory.groupTimeout
+    const el = await scriptEditHost('', 0, 0)
+    try {
+        UndoHistory.groupTimeout = Infinity
+        typeChars('ab')
+        await disconnectForTeardown(el)
+        document.body.appendChild(el)
+        await waitFor(`#${el.id}`)
+        el.focus()
+        el.setSelectionRange(2, 2)
+        await selectionSettled()
+        typeChars('c')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'ab', 'first undo stops at reinsertion')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, '', 'second undo reaches the original value')
+    } finally {
+        UndoHistory.groupTimeout = timeout
+        el.remove()
+    }
+})
+
+test('assigning value or changing text while disconnected resets undo',
+    async t => {
+        for (const change of ['value', 'textContent'] as const) {
+            const el = await scriptEditHost('original', 8, 8)
+            document.execCommand('insertText', false, '!')
+            t.equal(el.value, 'original!', 'edit creates an undo step')
+            await disconnectForTeardown(el)
+            el[change] = 'replacement'
+            document.body.appendChild(el)
+            await waitFor(`#${el.id}`)
+            el.focus()
+            el.dispatchEvent(undoKey())
+            t.equal(el.value, 'replacement', `undo stops after ${change}`)
+            el.remove()
+        }
+    })
+
+test('a value set after teardown covers a browser edit of that frame',
+    async t => {
+        const el = await scriptEditHost('one\n\ntwo', 2, 2)
+        await selectionSettled()
+        userEdit('insertText', false, 'X')
+        t.equal(el.value, 'onXe\n\ntwo', 'the browser edit')
+        await disconnectForTeardown(el)
+        el.value = 'one\n\ntwo!'
+        t.equal(el.value, 'one\n\ntwo!', 'the value set while disconnected')
+        document.body.appendChild(el)
+        await waitFor(`#${el.id}`)
+        await twoFrames()
+        t.equal(el.value, 'one\n\ntwo!', 'the value after reinsertion')
+        t.equal(serializeNodes(contentNodes(el)),
+            renderPreview(el.value), 'the host holds the render')
+        el.remove()
+    })
+
+// A different value would not match the history entry at re-insertion
+// anyway, so only the current one shows that the setter cleared it.
+test('assigning the current value while disconnected clears undo',
+    async t => {
+        const el = await scriptEditHost('original', 8, 8)
+        document.execCommand('insertText', false, '!')
+        await disconnectForTeardown(el)
+        el.value = 'original!'
+        document.body.appendChild(el)
+        await waitFor(`#${el.id}`)
+        el.focus()
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'original!', 'no undo to the earlier value')
+        el.remove()
+    })
+
+test('the host serializes to the same markup renderPreview wrote',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="serialize-host"></markdown-area>'
+        )
+        const el = await waitFor('#serialize-host') as MdArea
+        el.value = '# "a" <b> & c\u00a0d\n\n' +
+            '**"x"** <y> &amp; `\u00a0<z>`\n\n' +
+            '> - [ ] "q" & [l](u?a="1"&b=<2>)\n\n' +
+            '```js\nif (a < "b" && c)\u00a0{}\n```\n' +
+            'tail "<&\u00a0'
+
+        t.equal(
+            serializeNodes(contentNodes(el)),
+            renderPreview(el.value),
+            'serialized host equals the full render'
+        )
+        el.remove()
+    })
+
+function serializedIsFullRender (t:Test, el:MdArea, msg:string):void {
+    t.equal(
+        serializeNodes(contentNodes(el)),
+        renderPreview(el.value),
+        `serialized host equals the full render ${msg}`
+    )
+}
+
+function selectionIs (
+    t:Test,
+    el:MdArea,
+    start:number,
+    end:number,
+    msg:string,
+):void {
+    t.deepEqual(
+        [el.selectionStart, el.selectionEnd],
+        [start, end],
+        `selection ${msg}`
+    )
+}
+
+function pressKey (el:MdArea, key:string, init:KeyboardEventInit = {}):void {
+    el.dispatchEvent(new KeyboardEvent(
+        'keydown',
+        { key, bubbles:true, cancelable:true, ...init }
+    ))
+}
+
+test('typing, undo and redo keep the host a full render', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="write-undo"></markdown-area>'
+    )
+    const el = await waitFor('#write-undo') as MdArea
+    el.value = '**a** "b" <c> & d\u00a0e'
+    el.focus()
+    el.setSelectionRange(8, 8)
+    document.execCommand('insertText', false, 'XY')
+    await nextFrame()
+    const typed = '**a** "bXY" <c> & d\u00a0e'
+    t.equal(el.value, typed, 'typed value')
+    serializedIsFullRender(t, el, 'after typing')
+    selectionIs(t, el, 10, 10, 'after typing')
+
+    pressKey(el, 'z', { ctrlKey:true })
+    t.equal(el.value, '**a** "b" <c> & d\u00a0e', 'undone value')
+    serializedIsFullRender(t, el, 'after undo')
+    selectionIs(t, el, 8, 8, 'after undo')
+
+    pressKey(el, 'z', { ctrlKey:true, shiftKey:true })
+    t.equal(el.value, typed, 'redone value')
+    serializedIsFullRender(t, el, 'after redo')
+    selectionIs(t, el, 10, 10, 'after redo')
+    el.remove()
+})
+
+test('list continuation and exit keep the host a full render',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="write-list"></markdown-area>'
+        )
+        const el = await waitFor('#write-list') as MdArea
+        // Splitting an item leaves two non-empty ones. A trailing empty
+        // item renders as plain text, which any write path would match.
+        el.value = '1. "a" & <b>'
+        el.focus()
+        el.setSelectionRange(6, 6)
+
+        pressKey(el, 'Enter')
+        t.equal(el.value, '1. "a"\n2.  & <b>', 'continued value')
+        serializedIsFullRender(t, el, 'after list continuation')
+        selectionIs(t, el, 10, 10, 'after list continuation')
+
+        el.value = '1. "a" & <b>\n2. '
+        el.setSelectionRange(16, 16)
+        pressKey(el, 'Enter')
+        t.equal(el.value, '1. "a" & <b>\n', 'exited value')
+        serializedIsFullRender(t, el, 'after list exit')
+        selectionIs(t, el, 13, 13, 'after list exit')
+        el.remove()
+    })
+
+test('formatting shortcuts keep the host a full render', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="write-format"></markdown-area>'
+    )
+    const el = await waitFor('#write-format') as MdArea
+    const plain = '"a" word <b>'
+    const cases:[string, string, number, number][] = [
+        ['b', '"a" **word** <b>', 6, 10],
+        ['i', '"a" *word* <b>', 5, 9],
+        ['u', '"a" __word__ <b>', 6, 10],
+        ['k', '"a" [word](url) <b>', 11, 14],
+    ]
+
+    for (const [key, formatted, start, end] of cases) {
+        el.value = plain
+        el.focus()
+        el.setSelectionRange(4, 8)
+        pressKey(el, key, { ctrlKey:true })
+        t.equal(el.value, formatted, `value after Ctrl+${key}`)
+        serializedIsFullRender(t, el, `after Ctrl+${key}`)
+        selectionIs(t, el, start, end, `after Ctrl+${key}`)
+
+        if (key !== 'k') {
+            pressKey(el, key, { ctrlKey:true })
+            t.equal(el.value, plain, `value after Ctrl+${key} twice`)
+            serializedIsFullRender(t, el, `after Ctrl+${key} twice`)
+            selectionIs(t, el, 4, 8, `after Ctrl+${key} twice`)
+        }
+    }
+    el.remove()
+})
+
+test('the value setter keeps the host a full render', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="write-setter">"a" word <b></markdown-area>'
+    )
+    const el = await waitFor('#write-setter') as MdArea
+    el.focus()
+    el.setSelectionRange(4, 8)
+    el.value = '# "x" & <y>\u00a0\n\n- **z**'
+    serializedIsFullRender(t, el, 'after the value setter')
+    selectionIs(t, el, 4, 8, 'after the value setter')
+    el.remove()
+})
+
+test('form reset keeps the host a full render', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<form id="write-reset-form">' +
+            '<markdown-area id="write-reset" name="body">' +
+            '**"a"** &amp; &lt;b&gt;</markdown-area></form>'
+    )
+    const el = await waitFor('#write-reset') as MdArea
+    const form = document.querySelector(
+        '#write-reset-form'
+    ) as HTMLFormElement
+    el.focus()
+    el.setSelectionRange(3, 3)
+    document.execCommand('insertText', false, 'zz')
+    await nextFrame()
+    form.reset()
+    t.equal(el.value, '**"a"** & <b>', 'reset value')
+    serializedIsFullRender(t, el, 'after form reset')
+    selectionIs(t, el, 5, 5, 'after form reset')
+    form.remove()
+})
+
+test('typing a plain character in a word keeps its Text node',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="skip-typing"></markdown-area>'
+        )
+        const el = await waitFor('#skip-typing') as MdArea
+        el.value = 'some **bold** words'
+        el.focus()
+        el.setSelectionRange(17, 17)
+        const tail = contentNodes(el).pop() as Text
+
+        document.execCommand('insertText', false, 'X')
+        await nextFrame()
+
+        t.equal(el.value, 'some **bold** worXds', 'typed value')
+        t.ok(
+            contentNodes(el).pop() === tail,
+            'the Text node is the same object'
+        )
+        selectionIs(t, el, 18, 18, 'after typing')
+        el.remove()
+    })
+
+test('closing a strong marker re-styles the host', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="skip-structure"></markdown-area>'
+    )
+    const el = await waitFor('#skip-structure') as MdArea
+    el.value = 'a **strong* b'
+    el.focus()
+    el.setSelectionRange(11, 11)
+
+    document.execCommand('insertText', false, '*')
+    await nextFrame()
+
+    t.equal(el.value, 'a **strong** b', 'typed value')
+    t.ok(el.querySelector('span'), 'the new token has a span')
+    serializedIsFullRender(t, el, 'after closing the marker')
+    selectionIs(t, el, 12, 12, 'after closing the marker')
+    el.remove()
+})
+
+test('a matching server-rendered host keeps its nodes', async t => {
+    const markup = renderPreview('# "a" <b>\n\n**c** & d e')
+    const wrapper = document.createElement('div')
+    // parsed while detached, so the nodes exist before setup runs
+    wrapper.innerHTML = '<markdown-area id="skip-ssr">' + markup +
+        '</markdown-area>'
+    const host = wrapper.firstElementChild as HTMLElement
+    const before = Array.from(host.childNodes)
+    document.body.appendChild(wrapper)
+
+    const el = await waitFor('#skip-ssr') as MdArea
+    const after = contentNodes(el)
+    t.equal(after.length, before.length, 'same number of children')
+    t.ok(
+        after.every((node, i) => node === before[i]),
+        'every child is the same node'
+    )
+    wrapper.remove()
+})
+
+test('unescaped highlighter output does not force a write', async t => {
+    // Like Prism, leaves `>` and `"` as they are
+    useHighlighter({
+        highlight:(code) => `<span class="hl">${code}</span>`
+    })
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="skip-highlight"></markdown-area>'
+    )
+    const el = await waitFor('#skip-highlight') as MdArea
+    el.value = '```js\na > "b"\n```\ntail'
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+    const code = el.querySelector('.hl') as HTMLElement
+
+    document.execCommand('insertText', false, 'X')
+    await nextFrame()
+
+    t.ok(el.querySelector('.hl') === code, 'highlighted nodes are kept')
+    el.remove()
+    useHighlighter(null)
+})
+
+test('highlighter output that changes only an attribute is written',
+    async t => {
+        let tone = 'one'
+        let notify = () => {}
+        useHighlighter({
+            highlight:(code) => `<span data-tone="${tone}">${code}</span>`,
+            subscribe:(listener) => {
+                notify = listener
+                return () => {}
+            },
+        })
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="skip-attr"></markdown-area>'
+        )
+        const el = await waitFor('#skip-attr') as MdArea
+        el.value = '```js\na\n```'
+
+        tone = 'two'
+        notify()
+        await nextFrame()
+
+        t.ok(el.querySelector('[data-tone="two"]'), 'new output is shown')
+        el.remove()
+        useHighlighter(null)
+    })
+
+test('editing one block keeps the nodes of other blocks', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="patch-identity"></markdown-area>'
+    )
+    const el = await waitFor('#patch-identity') as MdArea
+    el.value = '**first**\n\nword\n\n*third*'
+    const first = el.querySelector('.md-strong')
+    const third = el.querySelector('.md-em')
+    el.focus()
+    el.setSelectionRange(11, 15)
+
+    pressKey(el, 'b', { ctrlKey:true })
+
+    t.equal(el.value, '**first**\n\n**word**\n\n*third*', 'bolded')
+    serializedIsFullRender(t, el, 'after bolding')
+    selectionIs(t, el, 13, 17, 'after bolding')
+    t.ok(el.querySelector('.md-strong') === first, 'first block kept')
+    t.ok(el.querySelector('.md-em') === third, 'third block kept')
+    el.remove()
+})
+
+test('pasting the same text over a span keeps it styled', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="patch-same-text"></markdown-area>'
+    )
+    const el = await waitFor('#patch-same-text') as MdArea
+    el.value = '**a**\n\nb'
+    el.focus()
+    el.setSelectionRange(0, 5)
+
+    document.execCommand('insertText', false, '**a**')
+    await nextFrame()
+
+    t.equal(el.value, '**a**\n\nb', 'same value')
+    serializedIsFullRender(t, el, 'after pasting the same text')
+    selectionIs(t, el, 5, 5, 'after pasting the same text')
+    el.remove()
+})
+
+test('an empty nested quote reads back and re-styles without writes',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="nested-empty-quote"></markdown-area>'
+        )
+        const el = await waitFor('#nested-empty-quote') as MdArea
+        const value = '> > \n> > \n'
+        el.value = value
+        t.equal(el.value, value, 'reads back unchanged')
+
+        const observer = new MutationObserver(() => {})
+        observer.observe(el, { childList:true, subtree:true })
+        const same = el.value
+        el.value = same
+        await nextFrame()
+        t.equal(el.value, value, 'still unchanged')
+        t.equal(observer.takeRecords().length, 0, 'no child records')
+        observer.disconnect()
+        el.remove()
+    })
+
+test('edits at block boundaries leave no emptied span', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="patch-boundary"></markdown-area>'
+    )
+    const el = await waitFor('#patch-boundary') as MdArea
+    // [what, value, selection start, selection end, command, text]
+    const edits:[string, string, number, number, string, string][] = [
+        ['joining paragraphs', '**a**\n\n*b*', 6, 7, 'delete', ''],
+        ['splitting a paragraph', '**a**\n*b*', 6, 6, 'insertText', '\n'],
+        ['a setext underline', '**a**\n\n*b*\n', 11, 11, 'insertText', '==='],
+        ['opening a fence', 'x\n\n**a**\n\n*b*', 2, 2, 'insertText', '```'],
+        ['breaking the fence', '```\n**a**\n```', 0, 1, 'delete', ''],
+        ['typing after a heading', '# a\n**b**', 4, 4, 'insertText', 'x'],
+        ['indented code', '    a\n\n**b**', 7, 7, 'insertText', 'x'],
+        ['editing indented code', '    a\n\n**b**', 5, 5, 'insertText', 'x'],
+        ['deleting a block', '**a**\n\n# b\n\n*c*', 7, 12, 'delete', ''],
+        ['deleting the tail', '**a**\n\n*c*', 5, 10, 'delete', ''],
+        ['deleting everything', '# a\n\n*c*', 0, 8, 'delete', ''],
+    ]
+
+    for (const [what, value, start, end, command, text] of edits) {
+        el.value = value
+        el.focus()
+        el.setSelectionRange(start, end)
+        document.execCommand(command, false, text)
+        await nextFrame()
+        t.ok(el.value !== value, `${what} changed the value`)
+        serializedIsFullRender(t, el, `after ${what}`)
+    }
+    el.remove()
+})
+
+test('installing and notifying a highlighter re-styles in full',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="patch-highlight"></markdown-area>'
+        )
+        const el = await waitFor('#patch-highlight') as MdArea
+        el.value = '**a**\n\n```js\nb\n```\n\n*c*'
+
+        let tone = 'one'
+        let notify = () => {}
+        useHighlighter({
+            highlight:(code) => `<span data-tone="${tone}">${code}</span>`,
+            subscribe:(listener) => {
+                notify = listener
+                return () => {}
+            },
+        })
+        await nextFrame()
+        t.ok(el.querySelector('[data-tone="one"]'), 'highlighted')
+        serializedIsFullRender(t, el, 'after installing')
+
+        tone = 'two'
+        notify()
+        await nextFrame()
+        t.ok(el.querySelector('[data-tone="two"]'), 'highlighted again')
+        serializedIsFullRender(t, el, 'after a notification')
+
+        useHighlighter(null)
+        await nextFrame()
+        serializedIsFullRender(t, el, 'after uninstalling')
+        el.remove()
+    })
+
+test('typing does not highlight a code block elsewhere', async t => {
+    const calls:string[] = []
+    useHighlighter({
+        highlight:code => {
+            calls.push(code)
+            return null
+        },
+    })
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="incremental-highlight"></markdown-area>'
+    )
+    const el = await waitFor('#incremental-highlight') as MdArea
+    el.value = 'a\n\nb\n\nc\n\n```js\nd\n```\n'
+    await nextFrame()
+
+    calls.length = 0
+    el.focus()
+    el.setSelectionRange(1, 1)
+    document.execCommand('insertText', false, 'x')
+    await nextFrame()
+
+    t.ok(el.value.startsWith('ax'), 'the edit was made')
+    t.equal(calls.length, 0, 'the fence was not highlighted again')
+
+    useHighlighter(null)
+    el.remove()
+})
+
+// -- A prevented keydown belongs to whoever prevented it --
+
+/** Prevent `keys` in the capture phase, as an autocomplete would. */
+function ownKeys (el:HTMLElement, keys:string[]):void {
+    el.addEventListener('keydown', e => {
+        if (keys.includes(e.key)) e.preventDefault()
+    }, { capture:true })
+}
+
+function countInputs (el:HTMLElement):() => number {
+    let n = 0
+    el.addEventListener('input', () => { n++ })
+    return () => n
+}
+
+test('a prevented Enter does not continue a list', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="prevented-enter"></markdown-area>'
+    )
+    const el = await waitFor('#prevented-enter') as MdArea
+    el.value = '- one'
+    el.focus()
+    el.setSelectionRange(5, 5)
+    ownKeys(el, ['Enter'])
+    const inputs = countInputs(el)
+
+    el.dispatchEvent(enterKey())
+
+    t.equal(el.value, '- one', 'no new list item')
+    t.equal(inputs(), 0, 'no input event')
+    el.remove()
+})
+
+test('a prevented Enter does not exit an empty list item', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="prevented-exit"></markdown-area>'
+    )
+    const el = await waitFor('#prevented-exit') as MdArea
+    el.value = '- one\n- '
+    el.focus()
+    el.setSelectionRange(8, 8)
+    ownKeys(el, ['Enter'])
+
+    el.dispatchEvent(enterKey())
+
+    t.equal(el.value, '- one\n- ', 'the empty item stays')
+    el.remove()
+})
+
+test('prevented formatting shortcuts leave the value alone', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="prevented-format"></markdown-area>'
+    )
+    const el = await waitFor('#prevented-format') as MdArea
+    el.value = 'hello world'
+    el.focus()
+    ownKeys(el, ['b', 'i', 'u', 'k'])
+    const inputs = countInputs(el)
+
+    for (const key of ['b', 'i', 'u', 'k']) {
+        el.setSelectionRange(6, 11)
+        el.dispatchEvent(formatKey(key))
+        t.equal(el.value, 'hello world', `prevented ${key} does nothing`)
+    }
+    t.equal(inputs(), 0, 'no input event')
+    el.remove()
+})
+
+test('a prevented Ctrl/Cmd+Enter does not submit', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<form id="prevented-submit-form">' +
+            '<markdown-area id="prevented-submit" name="s">' +
+            '</markdown-area>' +
+        '</form>'
+    )
+    const el = await waitFor('#prevented-submit') as MdArea
+    const form = document.getElementById(
+        'prevented-submit-form'
+    ) as HTMLFormElement
+    let submits = 0
+    let events = 0
+    form.addEventListener('submit', e => {
+        e.preventDefault()
+        submits++
+    })
+    el.addEventListener('markdown-area:submit', () => { events++ })
+    ownKeys(el, ['Enter'])
+
+    el.focus()
+    el.dispatchEvent(formatKey('Enter'))
+    await new Promise(r => setTimeout(r, 20))
+
+    t.equal(events, 0, 'no markdown-area:submit event')
+    t.equal(submits, 0, 'the form was not submitted')
+    form.remove()
+})
+
+test('prevented undo and redo keys do nothing', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="prevented-undo"></markdown-area>'
+    )
+    const el = await waitFor('#prevented-undo') as MdArea
+    el.focus()
+    document.execCommand('insertText', false, 'hello')
+
+    let owned = true
+    el.addEventListener('keydown', e => {
+        if (owned) e.preventDefault()
+    }, { capture:true })
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'hello', 'a prevented undo does not undo')
+
+    owned = false
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, '', 'an undo nobody prevented still undoes')
+
+    owned = true
+    el.dispatchEvent(redoKeyShift())
+    el.dispatchEvent(redoKeyY())
+    t.equal(el.value, '', 'a prevented redo does not redo')
+    el.remove()
+})
+
+// -- A page edits the value with execCommand, as with a textarea --
+
+const SCRIPT_INSERTS:Array<[string, number, number, string]> = [
+    ['ab', 1, 1, 'X'],
+    ['ab', 1, 1, 'line1\nline2'],
+    ['ab', 2, 2, 'line1\nline2'],
+    ['', 0, 0, 'line1\nline2'],
+    ['ab', 2, 2, '\n![alt](a.png)\n'],
+    ['# t\n\n- a', 8, 8, '\n<!--more-->\n\n'],
+    ['hello world', 6, 11, 'there\nfriend'],
+    // Newlines at the end, where the browser adds or needs its own.
+    ['ab\n', 3, 3, 'x'],
+    ['ab', 2, 2, 'c\n'],
+    ['ab', 2, 2, '\n\n'],
+    ['', 0, 0, '\n'],
+    ['ab', 1, 1, '\n'],
+    ['ab\ncd', 0, 5, 'x\ny'],
+    // Inside styled markdown, and an empty replacement.
+    ['**bold** and *it*', 4, 4, 'x\ny'],
+    ['hello world', 5, 11, ''],
+]
+
+let scriptEditHosts = 0
+
+/** A focused host holding `value`, with `start..end` selected. */
+async function scriptEditHost (
+    value:string,
+    start:number,
+    end:number,
+):Promise<MdArea> {
+    const id = `script-edit-${scriptEditHosts++}`
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        `<markdown-area id="${id}"></markdown-area>`
+    )
+    const el = await waitFor('#' + id) as MdArea
+    el.value = value
+    el.focus()
+    el.setSelectionRange(start, end)
+    return el
+}
+
+test('execCommand insertText reaches a host inside a shadow root',
+    async t => {
+        const cases:[string, ShadowRootMode[]][] = [
+            ['open', ['open']],
+            ['nested', ['open', 'open']],
+            ['closed', ['closed']],
+            ['nested closed', ['closed', 'closed']],
+        ]
+
+        for (const [name, modes] of cases) {
+            const outer = document.createElement('div')
+            document.body.appendChild(outer)
+            let parent:HTMLElement = outer
+            for (const mode of modes) {
+                const inner = document.createElement('div')
+                parent.attachShadow({ mode }).appendChild(inner)
+                parent = inner
+            }
+            const el = document.createElement('markdown-area') as MdArea
+            parent.appendChild(el)
+            el.value = 'XY'
+            el.focus()
+            el.setSelectionRange(1, 1)
+            await selectionSettled()
+            const inputs = countInputs(el)
+
+            document.execCommand('insertText', false, 'aa\naa')
+
+            t.equal(el.value, 'Xaa\naaY', `${name}: both lines`)
+            t.equal(inputs(), 1, `${name}: one input event`)
+            selectionIs(t, el, 6, 6, `${name}: is after the text`)
+
+            el.dispatchEvent(new KeyboardEvent('keydown', {
+                key:'z',
+                ctrlKey:true,
+                bubbles:true,
+                cancelable:true,
+            }))
+            t.equal(el.value, 'XY', `${name}: one undo step`)
+            selectionIs(t, el, 1, 1, `${name}: is restored by undo`)
+
+            // A caret the browser placed, as after a keystroke.
+            userEdit('insertText', false, 'q')
+            selectionIs(t, el, 2, 2, `${name}: is after typing`)
+            await selectionSettled()
+            document.execCommand('insertText', false, 'bb')
+            t.equal(el.value, 'XqbbY', `${name}: lands at the caret`)
+            outer.remove()
+        }
+    })
+
+test('an area still takes a value after its form or link is removed',
+    async t => {
+        // Both roots have a `host` property, as a shadow root does: a
+        // form through its field of that name, a link through its URL.
+        const hostForm = document.createElement('form')
+        hostForm.innerHTML = '<input name="host">'
+        const cases:[string, HTMLElement][] = [
+            ['form-with-host-field', hostForm],
+            ['link', document.createElement('a')],
+        ]
+
+        for (const [name, root] of cases) {
+            const id = `detached-${name}`
+            root.insertAdjacentHTML(
+                'beforeend',
+                `<markdown-area id="${id}"></markdown-area>`
+            )
+            document.body.appendChild(root)
+            const el = await waitFor('#' + id) as MdArea
+            root.remove()
+            // A caret elsewhere in the page.
+            document.getSelection()!.collapse(document.body, 0)
+
+            el.value = 'abc'
+
+            t.equal(el.value, 'abc', `${name}: takes the value`)
+            // A textarea moves its caret to the end of a new value.
+            t.equal(el.selectionStart, 3, `${name}: reads its selection`)
+        }
+    })
+
+test('an element named host does not change how a host routes',
+    async t => {
+        // Such an element makes `'host' in document` true.
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<img id="named-host" name="host" alt="">'
+        )
+        const el = await scriptEditHost('XY', 1, 1)
+        const inputs = countInputs(el)
+
+        document.execCommand('insertText', false, 'aa\naa')
+
+        t.equal(el.value, 'Xaa\naaY', 'both lines')
+        t.equal(inputs(), 1, 'one input event')
+        selectionIs(t, el, 6, 6, 'is after the text')
+
+        el.remove()
+        document.querySelector('#named-host')!.remove()
+    })
+
+test('execCommand insertText lands exactly as given', async t => {
+    for (const [value, start, end, text] of SCRIPT_INSERTS) {
+        const el = await scriptEditHost(value, start, end)
+        const inputs = countInputs(el)
+        const name = JSON.stringify([value, start, end, text])
+
+        document.execCommand('insertText', false, text)
+
+        t.equal(
+            el.value,
+            value.slice(0, start) + text + value.slice(end),
+            `${name}: the text is spliced in`
+        )
+        t.equal(inputs(), 1, `${name}: one input event`)
+        const caret = start + text.length
+        selectionIs(t, el, caret, caret, `${name}: after the text`)
+        await nextFrame()
+        serializedIsFullRender(t, el, name)
+        el.remove()
+    }
+})
+
+test('execCommand delete removes exactly the selection', async t => {
+    const cases:Array<[string, number, number]> = [
+        ['hello world', 5, 11],
+        ['a\nb\nc', 1, 4],
+        ['- one\n- two\n', 5, 12],
+        ['abc\n', 1, 2],
+        ['ab\nc', 3, 4],
+        ['a\n', 1, 2],
+        ['abc', 0, 3],
+    ]
+    for (const [value, start, end] of cases) {
+        const el = await scriptEditHost(value, start, end)
+        const inputs = countInputs(el)
+        const name = JSON.stringify([value, start, end])
+
+        document.execCommand('delete')
+
+        t.equal(
+            el.value,
+            value.slice(0, start) + value.slice(end),
+            `${name}: the selection is removed`
+        )
+        t.equal(inputs(), 1, `${name}: one input event`)
+        selectionIs(t, el, start, start, `${name}: caret at the start`)
+        await nextFrame()
+        serializedIsFullRender(t, el, name)
+        el.remove()
+    }
+})
+
+// [value, selection start, end]: each selection has an end inside a
+// surrogate pair or a longer grapheme cluster.
+const SPLIT_SELECTIONS:[string, number, number][] = [
+    ['\u{10000}', 0, 1],
+    ['\u{10000}', 1, 1],
+    ['\u{10000}', 1, 2],
+    ['a\u{10000}b', 2, 4],
+    ['```\u{10000}\u{10001}\n', 4, 6],
+    ['0\u{1F3FB}x', 0, 1],
+    ['0\u{1F3FB}x', 1, 2],
+]
+
+test('execCommand edits a split character as a textarea does', async t => {
+    for (const [value, start, end] of SPLIT_SELECTIONS) {
+        for (const [command, text] of [['delete'], ['insertText', 'Q']]) {
+            const want = textareaEdit(1000, { value, start, end }, command,
+                text)
+            const el = await scriptEditHost(value, start, end)
+            const name = JSON.stringify([value, start, end, command])
+
+            document.execCommand(command, false, text)
+
+            t.equal(el.value, want.value, `${name}: value`)
+            selectionIs(t, el, want.start, want.end, `${name}: selection`)
+            el.dispatchEvent(undoKey())
+            t.equal(el.value, value, `${name}: undo gives the value`)
+            selectionIs(t, el, start, end, `${name}: undo selection`)
+            el.remove()
+        }
+    }
+})
+
+// [value, maxlength, offset, text, expected value, expected caret]
+const CR_INSERTS:[string, number, number, string, string, number][] = [
+    ['', 1000, 0, 'a\r\nb', 'a\nb', 3],
+    ['> ', 1000, 0, '\r\n', '\n> ', 1],
+    ['ab', 1000, 1, 'x\r\ny\r\n', 'ax\ny\nb', 5],
+    ['\n', 1000, 0, '\r', '\n\n', 1],
+    ['a\n', 1000, 1, '\r', 'a\n\n', 2],
+    ['abcdef', 3, 2, '\r\n', 'abcdef', 2],
+    ['abc', 4, 1, 'x\r\ny', 'axbc', 2],
+]
+
+test('execCommand insertText with CR puts the caret after it',
+    async t => {
+        for (const [value, max, at, text, want, caret] of CR_INSERTS) {
+            const el = await scriptEditHost(value, at, at)
+            el.setAttribute('maxlength', String(max))
+            const name = JSON.stringify([value, max, at, text])
+
+            document.execCommand('insertText', false, text)
+
+            t.equal(el.value, want, `${name}: value`)
+            selectionIs(t, el, caret, caret, `${name}: caret`)
+            await nextFrame()
+            t.equal(el.value, want, `${name}: value after the re-style`)
+            el.remove()
+        }
+    })
+
+test('execCommand inserts where a textarea does when it joins halves',
+    async t => {
+        const value = 'aa\ud83daa\ude00'
+        for (const text of [' ', '\n', 'a b', 'Q', 'Q\nR', '.\n']) {
+            const want = textareaEdit(1000, { value, start:3, end:5 },
+                'insertText', text)
+            const el = await scriptEditHost(value, 3, 5)
+            const name = JSON.stringify(text)
+
+            document.execCommand('insertText', false, text)
+
+            t.equal(el.value, want.value, `${name}: value`)
+            selectionIs(t, el, want.start, want.end, `${name}: caret`)
+            el.remove()
+        }
+    })
+
+test('execCommand on another element is left alone', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<textarea id="script-edit-textarea"></textarea>'
+    )
+    const area = document.getElementById(
+        'script-edit-textarea'
+    ) as HTMLTextAreaElement
+    area.focus()
+    document.execCommand('insertText', false, 'a\nb')
+    t.equal(area.value, 'a\nb', 'the textarea got the text')
+    area.remove()
+})
+
+// -- A script edit is its own undo step --
+
+/** Type `text` into the focused host one character at a time. */
+function typeChars (text:string):void {
+    for (const char of text) {
+        userEdit('insertText', false, char)
+    }
+}
+
+test('undo removes a script insert, not the typing before it', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    typeChars('hello')
+    document.execCommand('insertText', false, 'world')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'hello', 'first undo removes the insert')
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, '', 'second undo removes the typing')
+    el.remove()
+})
+
+test('typing after a script insert is a separate undo step', async t => {
+    const el = await scriptEditHost('ab', 2, 2)
+    document.execCommand('insertText', false, '\n![alt](a.png)\n')
+    typeChars('x')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'ab\n![alt](a.png)\n', 'undo removes the typing')
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'ab', 'undo removes the insert')
+    el.remove()
+})
+
+test('an emoji that replaces typed text is its own undo step', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    typeChars('hi :fr')
+    el.setSelectionRange(3, 6)
+    document.execCommand('insertText', false, '\u{1F1EB}\u{1F1F7}')
+    t.equal(el.value, 'hi \u{1F1EB}\u{1F1F7}', 'the emoji replaced :fr')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'hi :fr', 'undo brings back the typed text')
+    selectionIs(t, el, 3, 6, 'is the replaced text')
+    el.remove()
+})
+
+test('a script-inserted emoji is not merged with typing', async t => {
+    // A flag (two code points) and a ZWJ family.
+    for (const emoji of [
+        '\u{1F1EB}\u{1F1F7}',
+        '\u{1F468}‍\u{1F469}‍\u{1F467}',
+    ]) {
+        const el = await scriptEditHost('', 0, 0)
+        typeChars('hi')
+        document.execCommand('insertText', false, emoji)
+        typeChars('x')
+        t.equal(el.value, `hi${emoji}x`, 'all three edits landed')
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, `hi${emoji}`, 'undo removes the typed char')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'hi', 'then only the emoji')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, '', 'then the typing')
+        el.remove()
+    }
+})
+
+test('a one-character script insert is its own undo step', async t => {
+    // One UTF-16 code unit each, as typed characters are.
+    for (const text of ['\u2B50', '\n', 'y']) {
+        // Typed before a `.`: a keystroke after a final newline lands
+        // before it.
+        const el = await scriptEditHost('.', 0, 0)
+        const name = JSON.stringify(text)
+        typeChars('hi')
+        document.execCommand('insertText', false, text)
+        typeChars('x')
+        t.equal(el.value, `hi${text}x.`, `${name}: all edits landed`)
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, `hi${text}.`, `${name}: undo removes the typing`)
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'hi.', `${name}: then only the insert`)
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, '.', `${name}: then the typing before it`)
+        el.remove()
+    }
+})
+
+test('undo of a script replace restores value and selection', async t => {
+    const el = await scriptEditHost('hello world', 6, 11)
+    document.execCommand('insertText', false, 'there')
+    t.equal(el.value, 'hello there', 'replaced')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'hello world', 'undo restores the value')
+    selectionIs(t, el, 6, 11, 'is the one replaced')
+    el.dispatchEvent(redoKeyShift())
+    t.equal(el.value, 'hello there', 'redo replaces again')
+    el.remove()
+})
+
+test('undo of a script delete restores the text and selection', async t => {
+    const el = await scriptEditHost('a\nb\nc', 1, 4)
+    const inputs = countInputs(el)
+    document.execCommand('delete')
+    t.equal(el.value, 'ac', 'deleted')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'a\nb\nc', 'undo restores the text')
+    selectionIs(t, el, 1, 4, 'is the deleted range')
+    el.dispatchEvent(redoKeyShift())
+    t.equal(el.value, 'ac', 'redo deletes again')
+    t.equal(inputs(), 3, 'one input each for delete, undo and redo')
+    el.remove()
+})
+
+// -- A page's edit is committed once, whatever goes wrong around it --
+
+test('a command that throws after editing is still committed', async t => {
+    const el = await scriptEditHost('0', 0, 1)
+    const inputs = countInputs(el)
+
+    throwAfterCommand = true
+    t.throws(
+        () => document.execCommand('delete'),
+        /page fault/,
+        'the caller sees the exception'
+    )
+
+    t.equal(el.value, '', 'the edit stays')
+    t.equal(inputs(), 1, 'one input event')
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, '0', 'one undo step')
+    el.remove()
+})
+
+test('a multi-line script insert during a composition', async t => {
+    const el = await scriptEditHost('xy', 1, 1)
+    const inputs = countInputs(el)
+    compose(el, 'start')
+
+    document.execCommand('insertText', false, 'a\nb')
+
+    t.equal(el.value, 'xa\nby', 'keeps both lines')
+    t.equal(inputs(), 1, 'one input event')
+    compose(el, 'end')
+    await nextFrame()
+    t.equal(el.value, 'xa\nby', 'after the composition')
+    el.remove()
+})
+
+test('a script edit made by an input listener is committed', async t => {
+    const form = document.createElement('form')
+    form.innerHTML = '<markdown-area id="reentrant" name="body">' +
+        '</markdown-area>'
+    document.body.appendChild(form)
+    const el = await waitFor('#reentrant') as MdArea
+    el.focus()
+    let inputs = 0
+    let raw = 0
+    el.addEventListener('input', e => {
+        inputs++
+        if (e instanceof InputEvent) raw++
+        const i = el.value.indexOf('--')
+        if (i < 0) return
+        el.setSelectionRange(i, i + 2)
+        document.execCommand('insertText', false, '\u2014')
+    })
+
+    // A keystroke is no command, so the listener may run one. Chromium
+    // refuses one nested in `userEdit`.
+    el.textContent = 'a--'
+    el.dispatchEvent(new InputEvent('input', {
+        bubbles:true,
+        inputType:'insertText',
+    }))
+
+    t.equal(el.value, 'a\u2014', 'the listener replaced the dashes')
+    t.equal(new FormData(form).get('body'), 'a\u2014', 'form value')
+    t.equal(inputs, 2, 'an input event for each edit')
+    t.equal(raw, 0, 'no raw InputEvent reaches the page')
+    el.dispatchEvent(undoKey())
+    // The listener replaces the dashes again as soon as undo shows them.
+    t.equal(el.value, 'a\u2014', 'undo ran the listener')
+    t.equal(new FormData(form).get('body'), 'a\u2014', 'form value')
+    t.equal(raw, 0, 'still no raw InputEvent')
+    form.remove()
+})
+
+test('a delete that changes nothing is not an edit', async t => {
+    const deletes:[string, () => void][] = [
+        ['execCommand delete', () => document.execCommand('delete')],
+        ['Backspace', () => userEdit('delete')],
+    ]
+    for (const [name, remove] of deletes) {
+        const el = await scriptEditHost('a', 0, 1)
+        document.execCommand('delete')
+        await nextFrame()
+        const inputs = countInputs(el)
+
+        remove()
+
+        t.equal(inputs(), 0, `${name}: no input event`)
+        t.ok(el.lastChild instanceof HTMLBRElement,
+            `${name}: the line end is last`)
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'a', `${name}: no undo step`)
+        el.remove()
+    }
+})
+
+test('a delete that changes nothing, at the end or composing', async t => {
+    const el = await scriptEditHost('a', 1, 1)
+    const inputs = countInputs(el)
+    userEdit('forwardDelete')
+    t.equal(inputs(), 0, 'forward Delete at the end: no input event')
+
+    el.value = ''
+    compose(el, 'start')
+    userEdit('delete')
+    t.equal(inputs(), 0, 'Backspace composing: no input event')
+
+    userEdit('insertText', false, 'a')
+    userEdit('delete')
+    t.equal(inputs(), 2, 'typing and deleting it are both edits')
+    compose(el, 'end')
+    el.remove()
+})
+
+// -- Undo restores the selection from before a typed edit --
+
+/** Long enough for the queued `selectionchange` of a caret move. */
+function selectionSettled ():Promise<void> {
+    return new Promise(r => setTimeout(r, 10))
+}
+
+test('undo of typing after a caret move restores the caret', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    typeChars('abcd')
+    el.setSelectionRange(2, 2)
+    await selectionSettled()
+    userEdit('insertText', false, 'X')
+    t.equal(el.value, 'abXcd', 'typed at the caret')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'abcd', 'undo restores the value')
+    selectionIs(t, el, 2, 2, 'is the caret from before typing')
+    el.remove()
+})
+
+test('undo of typing over a selection restores it', async t => {
+    const el = await scriptEditHost('hello **world**', 15, 15)
+    await selectionSettled()
+    el.setSelectionRange(6, 15)
+    await selectionSettled()
+    userEdit('insertText', false, 'Q')
+    t.equal(el.value, 'hello Q', 'selection replaced')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'hello **world**', 'undo restores the value')
+    selectionIs(t, el, 6, 15, 'is the one replaced')
+    el.remove()
+})
+
+test('undo of a select-all delete selects the whole value', async t => {
+    const el = await scriptEditHost('# a\n\n- b', 8, 8)
+    await selectionSettled()
+    el.select()
+    await selectionSettled()
+    userEdit('delete')
+    t.equal(el.value, '', 'everything deleted')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, '# a\n\n- b', 'undo restores the value')
+    selectionIs(t, el, 0, 8, 'is the whole value')
+    el.remove()
+})
+
+test('redo of typing over a selection restores the caret', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    typeChars('abc')
+    el.select()
+    await selectionSettled()
+    userEdit('insertText', false, 'x')
+    t.equal(el.value, 'x', 'selection replaced')
+
+    el.dispatchEvent(undoKey())
+    el.dispatchEvent(undoKey())
+    el.dispatchEvent(redoKeyShift())
+    t.equal(el.value, 'abc', 'redo brings the typing back')
+    selectionIs(t, el, 3, 3, 'is the caret after typing')
+    el.remove()
+})
+
+// A real key fires `beforeinput` with the selection it edits. The
+// runner's `execCommand` does not, so this dispatches one by hand, in
+// the same task as the caret move and so before `selectionchange`.
+test('beforeinput gives the selection ahead of selectionchange', async t => {
+    const el = await scriptEditHost('abcd', 4, 4)
+    await selectionSettled()
+    el.setSelectionRange(1, 3)
+    el.dispatchEvent(new InputEvent('beforeinput', {
+        inputType:'insertText',
+        data:'X',
+        bubbles:true,
+        cancelable:true,
+    }))
+    userEdit('insertText', false, 'X')
+    t.equal(el.value, 'aXd', 'selection replaced')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'abcd', 'undo restores the value')
+    selectionIs(t, el, 1, 3, 'is the one replaced')
+    el.remove()
+})
+
+test('typing right after a shortcut edit restores its caret', async t => {
+    const mod = isMac() ? { metaKey:true } : { ctrlKey:true }
+
+    const format = await scriptEditHost('abc', 0, 3)
+    await selectionSettled()
+    pressKey(format, 'b', mod)
+    userEdit('insertText', false, 'Z')
+    format.dispatchEvent(undoKey())
+    t.equal(format.value, '**abc**', 'typing undone after a format')
+    selectionIs(t, format, 2, 5, 'is the formatted one')
+    format.remove()
+
+    const list = await scriptEditHost('- a', 3, 3)
+    await selectionSettled()
+    pressKey(list, 'Enter')
+    userEdit('insertText', false, 'Z')
+    list.dispatchEvent(undoKey())
+    t.equal(list.value, '- a\n- ', 'typing undone after a list edit')
+    selectionIs(t, list, 6, 6, 'is after the new marker')
+    list.remove()
+
+    const undone = await scriptEditHost('xy', 2, 2)
+    await selectionSettled()
+    typeChars('abc')
+    undone.setSelectionRange(0, 0)
+    await selectionSettled()
+    undone.dispatchEvent(undoKey())
+    userEdit('insertText', false, 'Z')
+    undone.dispatchEvent(undoKey())
+    t.equal(undone.value, 'xy', 'typing undone after an undo')
+    selectionIs(t, undone, 2, 2, 'is the one that undo restored')
+    undone.remove()
+})
+
+test('typed text still groups by word, pause and caret move', async t => {
+    const timeout = UndoHistory.groupTimeout
+    // Long enough that the waits between keys cannot end a group.
+    UndoHistory.groupTimeout = 100
+    const el = await scriptEditHost('', 0, 0)
+    // A keystroke at a time, with `selectionchange` between them.
+    async function type (text:string):Promise<void> {
+        for (const char of text) {
+            userEdit('insertText', false, char)
+            await new Promise(r => setTimeout(r, 0))
+        }
+    }
+
+    await type('one two')
+    await new Promise(r => setTimeout(r, 120))
+    await type('ab')
+    el.setSelectionRange(0, 0)
+    await selectionSettled()
+    await type('xy')
+
+    const steps = ['one twoab', 'one two', 'one', '']
+    for (const value of steps) {
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, value, `undo to ${JSON.stringify(value)}`)
+    }
+
+    UndoHistory.groupTimeout = timeout
+    el.remove()
+})
+
+// -- A final newline is a line the caret can be on --
+
+test('Enter at the end gives one newline, before the next key',
+    async t => {
+        const el = await scriptEditHost('', 0, 0)
+        typeChars('abc')
+        userEdit('insertLineBreak')
+        t.equal(el.value, 'abc\n', 'one newline')
+        selectionIs(t, el, 4, 4, 'is on the new line')
+
+        await nextFrame()
+        t.equal(el.value, 'abc\n', 'one newline after a re-style')
+        userEdit('insertText', false, 'x')
+        t.equal(el.value, 'abc\nx', 'typing lands on line two')
+        el.remove()
+    })
+
+test('Enter and typing with no frame between keys', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    typeChars('a')
+    userEdit('insertLineBreak')
+    typeChars('b')
+    userEdit('insertLineBreak')
+    t.equal(el.value, 'a\nb\n', 'one newline per Enter')
+    typeChars('c')
+    t.equal(el.value, 'a\nb\nc', 'no newline lost')
+    el.remove()
+})
+
+test('Enter then Backspace in an empty required field', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="final-nl-empty" required minlength="3"' +
+            ' placeholder="hint"></markdown-area>'
+    )
+    const el = await waitFor('#final-nl-empty') as MdAreaValidity
+    el.focus()
+    userEdit('insertLineBreak')
+    t.equal(el.value, '\n', 'one newline')
+    t.ok(!el.matches(':state(empty)'), 'not empty with a newline')
+
+    userEdit('delete')
+    t.equal(el.value, '', 'empty again')
+    t.ok(el.matches(':state(empty)'), 'empty, so the placeholder shows')
+    t.ok(el.validity.valueMissing, 'reports valueMissing')
+    t.ok(!el.validity.tooShort, 'not tooShort')
+    el.remove()
+})
+
+test('Enter then forward Delete in the middle', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    typeChars('ab')
+    await nextFrame()
+    el.setSelectionRange(1, 1)
+    await selectionSettled()
+    userEdit('insertLineBreak')
+    userEdit('forwardDelete')
+    userEdit('insertText', false, 'x')
+    t.equal(el.value, 'a\nx', 'as a textarea')
+    el.remove()
+})
+
+test('typing after a lone newline keeps it', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    userEdit('insertLineBreak')
+    await nextFrame()
+    selectionIs(t, el, 1, 1, 'is after the newline')
+    userEdit('insertText', false, '1')
+    t.equal(el.value, '\n1', 'the newline stays')
+    el.remove()
+})
+
+test('the caret set after a final newline is on the last line',
+    async t => {
+        const el = await scriptEditHost('abc\n', 4, 4)
+        await selectionSettled()
+        userEdit('insertText', false, 'x')
+        t.equal(el.value, 'abc\nx', 'typed on the last line')
+
+        el.value = 'abc\n'
+        el.setSelectionRange(4, 4)
+        await selectionSettled()
+        userEdit('insertLineBreak')
+        t.equal(el.value, 'abc\n\n', 'Enter adds exactly one newline')
+        el.remove()
+    })
+
+// A highlighter that writes every character as a numeric entity.
+const entityHighlighter:Highlighter = {
+    highlight:code => {
+        return Array.from(code, c => `&#${c.codePointAt(0)};`).join('')
+    },
+}
+
+// A highlighter whose attribute values hold `>`.
+const attributeHighlighter:Highlighter = {
+    highlight:code => {
+        return Array.from(code, c => {
+            return `<span data-x="a>b">${c === '\n' ? '&#10;' : c}</span>`
+        }).join('')
+    },
+}
+
+/** Collect the errors thrown by frames while a test runs. */
+function trapErrors () {
+    const errors:string[] = []
+    const onError = (ev:ErrorEvent) => {
+        errors.push(ev.message)
+        ev.preventDefault()
+    }
+    window.addEventListener('error', onError)
+    return {
+        errors,
+        stop:() => window.removeEventListener('error', onError),
+    }
+}
+
+test('typing after a fence highlighted with astral entities', async t => {
+    useHighlighter(entityHighlighter)
+    const value = '```js\n\u{10000}\n```\n\nhello'
+    const el = await scriptEditHost(value, value.length, value.length)
+    await nextFrame()
+    await selectionSettled()
+    userEdit('insertText', false, '!')
+    await nextFrame()
+    t.equal(el.textContent, value + '!', 'no text is lost')
+    el.remove()
+    useHighlighter(null)
+})
+
+test('undo after a fence highlighted with astral entities', async t => {
+    useHighlighter(entityHighlighter)
+    const value = '```js\n\u{10000}\n```\n\n'
+    const el = await scriptEditHost(value, value.length, value.length)
+    await selectionSettled()
+    userEdit('insertText', false, 'a')
+    await nextFrame()
+    el.dispatchEvent(undoKey())
+    await nextFrame()
+    t.equal(el.value, value, 'undo keeps the newline after the fence')
+    el.remove()
+    useHighlighter(null)
+})
+
+test('a script edit before a fence with > in attributes', async t => {
+    useHighlighter(attributeHighlighter)
+    const trap = trapErrors()
+    const el = await scriptEditHost('\n\n\n```ts\n\n', 0, 0)
+    document.execCommand('insertText', false, '**')
+    await nextFrame()
+    await nextFrame()
+    t.equal(el.value, '**\n\n\n```ts\n\n', 'the value is the edit')
+    t.deepEqual(trap.errors, [], 'nothing throws')
+
+    el.value = '```js\n\n'
+    t.equal(el.textContent, '```js\n\n', 'a value write lands')
+    trap.stop()
+    el.remove()
+    useHighlighter(null)
+})
+
+function emptyTextNodes (el:Element):number {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    let count = 0
+    while (walker.nextNode()) {
+        if ((walker.currentNode as Text).data === '') count++
+    }
+    return count
+}
+
+test('a re-style removes the empty Text node of a script edit',
+    async t => {
+        const el = await scriptEditHost('a', 0, 1)
+        await nextFrame()
+        document.execCommand('insertText', false, '')
+        await nextFrame()
+        t.equal(el.value, '', 'the text is removed')
+        t.equal(emptyTextNodes(el), 0, 'no empty Text node is left')
+        el.remove()
+    })
+
+test('emptying a host repeatedly adds no empty Text nodes', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    for (let i = 0; i < 3; i++) {
+        typeChars('ab')
+        el.setSelectionRange(0, 2)
+        document.execCommand('insertText', false, '')
+        await nextFrame()
+    }
+    t.equal(el.value, '', 'the host is empty')
+    t.equal(emptyTextNodes(el), 0, 'no empty Text node is left')
+    el.remove()
+})
+
+// faults/nul-dropped-from-value.md
+function keepsValue (t:Test, el:MdArea, expected:string, msg:string):void {
+    t.equal(el.value, expected, `${msg}: value`)
+    t.equal(serializeNodes(contentNodes(el)), renderPreview(expected),
+        `${msg}: DOM`)
+}
+
+test('setRangeText of U+0000 keeps it, as a textarea', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    const textarea = document.createElement('textarea')
+    textarea.setRangeText('\u0000')
+    el.setRangeText('\u0000')
+    keepsValue(t, el, textarea.value, 'setRangeText')
+    el.remove()
+})
+
+test('the value setter and typing keep U+0000', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    // The private use characters must come through as themselves.
+    const value = '\ue000a\u0000**b\u0000**\ue001\n\n\u0000'
+    el.value = value
+    keepsValue(t, el, value, 'value setter')
+
+    el.value = 'ab'
+    el.setSelectionRange(1, 1)
+    await selectionSettled()
+    userEdit('insertText', false, '\u0000')
+    await nextFrame()
+    keepsValue(t, el, 'a\u0000b', 'typed')
+    el.remove()
+})
+
+test('an edit after blocks holding U+0000 keeps the text', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    el.value = '\u0000\u0000\n\nabc\n\ndef'
+    el.value = '\u0000\u0000\n\nabcd\n\ndef'
+    keepsValue(t, el, '\u0000\u0000\n\nabcd\n\ndef', 'second write')
+    el.remove()
+})
+
+test('script edits, undo and redo keep U+0000', async t => {
+    const el = await scriptEditHost('ab', 1, 1)
+    document.execCommand('insertText', false, '\u0000')
+    keepsValue(t, el, 'a\u0000b', 'insertText')
+    el.setSelectionRange(3, 3)
+    document.execCommand('insertText', false, 'c')
+
+    const press = (shiftKey:boolean) => el.dispatchEvent(
+        new KeyboardEvent('keydown', {
+            key:'z',
+            ctrlKey:true,
+            shiftKey,
+            bubbles:true,
+            cancelable:true,
+        }))
+    press(false)
+    keepsValue(t, el, 'a\u0000b', 'undo to it')
+    press(false)
+    keepsValue(t, el, 'ab', 'undo past it')
+    press(true)
+    keepsValue(t, el, 'a\u0000b', 'redo')
+    el.remove()
+})
+
+test('form reset to a default holding U+0000 keeps it', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    const form = document.createElement('form')
+    document.body.appendChild(form)
+    form.appendChild(el)
+    await nextFrame()
+    el.defaultValue = 'a\u0000b'
+    el.value = 'x'
+    form.reset()
+    keepsValue(t, el, 'a\u0000b', 'reset')
+    el.remove()
+    form.remove()
+})
+
+test('highlighted code keeps U+0000', async t => {
+    useHighlighter({
+        highlight:code => `<span class="t">${code}</span>`,
+    })
+    const el = await scriptEditHost('', 0, 0)
+    const value = '```js\na\u0000b\n```'
+    el.value = value
+    keepsValue(t, el, value, 'highlighted')
+    el.remove()
+    useHighlighter(null)
+})
+
+/** The live selection's direction, which the element does not expose. */
+function liveDirection ():'forward'|'backward'|'none' {
+    const sel = document.getSelection()!
+    if (sel.isCollapsed) return 'none'
+    const range = sel.getRangeAt(0)
+    const backward = sel.anchorNode === range.endContainer &&
+        sel.anchorOffset === range.endOffset
+    return backward ? 'backward' : 'forward'
+}
+
+/** Select from `anchor` to `focus`, as Shift+Arrow or a drag does. */
+function selectFromTo (el:MdArea, anchor:number, focus:number):void {
+    const sel = document.getSelection()!
+    el.setSelectionRange(anchor, anchor)
+    const from = sel.getRangeAt(0).cloneRange()
+    el.setSelectionRange(focus, focus)
+    const to = sel.getRangeAt(0)
+    sel.setBaseAndExtent(
+        from.startContainer, from.startOffset,
+        to.startContainer, to.startOffset
+    )
+}
+
+test('a re-style keeps the direction of the selection', async t => {
+    const cases = [
+        { name:'backward', anchor:5, focus:0, direction:'backward' },
+        { name:'forward', anchor:0, focus:5, direction:'forward' },
+        { name:'collapsed', anchor:3, focus:3, direction:'none' },
+    ] as const
+
+    for (const { name, anchor, focus, direction } of cases) {
+        const id = `restyle-direction-${name}`
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            `<markdown-area id="${id}"></markdown-area>`
+        )
+        const el = await waitFor(`#${id}`) as MdArea
+        try {
+            el.value = '```js'
+            await nextFrame()
+            el.focus()
+            selectFromTo(el, anchor, focus)
+            await selectionSettled()
+            t.equal(liveDirection(), direction, `${name}: selected`)
+
+            useHighlighter({
+                highlight:code => `<span class="hl">${code}</span>`,
+            })
+            await nextFrame()
+            t.ok(el.querySelector('.hl'), `${name}: the host is rewritten`)
+
+            t.equal(el.selectionStart, Math.min(anchor, focus),
+                `${name}: start`)
+            t.equal(el.selectionEnd, Math.max(anchor, focus), `${name}: end`)
+            t.equal(liveDirection(), direction, `${name}: direction`)
+        } finally {
+            useHighlighter(null)
+            el.remove()
+        }
+    }
+})
+
+// -- Failed setup: faults/failed-setup-leaks-listeners-and-observers.md,
+// faults/setup-aborts-when-first-render-throws.md --
+
+/**
+ * A highlighter whose `subscribe` throws while `armed` is set: the
+ * fault that makes a host's setup throw. `live` counts subscriptions.
+ */
+function setupFaultHighlighter ():Highlighter&{
+    armed:boolean;
+    live:Set<() => void>;
+} {
+    const live = new Set<() => void>()
+    const hl = {
+        armed:true,
+        live,
+        highlight:() => null,
+        subscribe (listener:() => void) {
+            if (hl.armed) throw new Error('setup fault')
+            live.add(listener)
+            return () => { live.delete(listener) }
+        },
+    }
+    return hl
+}
+
+/** Stand in for `reportError`, which tapout would take as a failure. */
+function catchReports ():{ errors:unknown[]; restore():void } {
+    const errors:unknown[] = []
+    const original = window.reportError
+    window.reportError = error => { errors.push(error) }
+    return { errors, restore:() => { window.reportError = original } }
+}
+
+function taskTurn ():Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, 0))
+}
+
+test('a setup that throws releases what it registered', async t => {
+    const reports = catchReports()
+    const counting = setupFaultHighlighter()
+    counting.armed = false
+    useHighlighter(counting)
+    const base = counting.live.size
+
+    let selectionListeners = 0
+    const addListener = document.addEventListener
+    const removeListener = document.removeEventListener
+    document.addEventListener = function (
+        this:Document, ...args:Parameters<Document['addEventListener']>
+    ) {
+        if (args[0] === 'selectionchange') selectionListeners++
+        return addListener.apply(this, args)
+    }
+    document.removeEventListener = function (
+        this:Document, ...args:Parameters<Document['removeEventListener']>
+    ) {
+        if (args[0] === 'selectionchange') selectionListeners--
+        return removeListener.apply(this, args)
+    }
+    const observing = new Set<MutationObserver>()
+    const observe = MutationObserver.prototype.observe
+    const disconnect = MutationObserver.prototype.disconnect
+    MutationObserver.prototype.observe = function (target, options) {
+        if (target instanceof Element &&
+            target.id === 'failed-setup-leak') {
+            observing.add(this)
+        }
+        return observe.call(this, target, options)
+    }
+    MutationObserver.prototype.disconnect = function () {
+        observing.delete(this)
+        return disconnect.call(this)
+    }
+
+    const faulty = setupFaultHighlighter()
+    const el = document.createElement('markdown-area') as MdArea
+    el.id = 'failed-setup-leak'
+    el.textContent = 'abc'
+    try {
+        useHighlighter(faulty)
+        document.body.appendChild(el)
+        t.equal(reports.errors.length, 1, 'the setup error is reported')
+        t.ok(!el.isContentEditable,
+            'a host whose setup threw is not editable')
+        el.remove()
+        await Promise.resolve()
+        await Promise.resolve()
+        await taskTurn()
+
+        t.equal(selectionListeners, 0,
+            'no selectionchange listener is left')
+        t.equal(observing.size, 0, 'no observer watches the removed host')
+        useHighlighter(counting)
+        t.equal(counting.live.size, base,
+            'a later highlighter gets no subscription for it')
+    } finally {
+        document.addEventListener = addListener
+        document.removeEventListener = removeListener
+        MutationObserver.prototype.observe = observe
+        MutationObserver.prototype.disconnect = disconnect
+        reports.restore()
+        useHighlighter(null)
+        el.remove()
+    }
+})
+
+test('a host whose setup threw sets up once the fault is removed',
+    async t => {
+        const reports = catchReports()
+        const faulty = setupFaultHighlighter()
+        const form = document.createElement('form')
+        form.id = 'failed-setup-recover-form'
+        const el = document.createElement('markdown-area') as MdArea
+        el.id = 'failed-setup-recover'
+        el.setAttribute('name', 'f')
+        el.textContent = 'abc'
+        form.appendChild(el)
+        try {
+            useHighlighter(faulty)
+            document.body.appendChild(form)
+            t.equal(reports.errors.length, 1, 'the setup error is reported')
+
+            faulty.armed = false
+            useHighlighter(null)
+            await nextFrame()
+
+            t.ok(el.isContentEditable, 'the host is editable again')
+            t.equal(el.value, 'abc', 'value')
+            t.equal(new FormData(form).get('f'), 'abc', 'form value')
+
+            el.focus()
+            el.setSelectionRange(3, 3)
+            await taskTurn()
+            userEdit('insertText', false, 'x')
+            t.equal(el.value, 'abcx', 'value after typing')
+            t.equal(new FormData(form).get('f'), 'abcx',
+                'form value after typing')
+            el.dispatchEvent(undoKey())
+            t.equal(el.value, 'abc', 'undo')
+            el.value = 'new'
+            t.equal(new FormData(form).get('f'), 'new',
+                'form value after a value write')
+            await nextFrame()
+            t.equal(serializeNodes(contentNodes(el)),
+                renderPreview(el.value), 'the DOM is rendered')
+        } finally {
+            reports.restore()
+            useHighlighter(null)
+            form.remove()
+        }
+    })
+
+test('a host inserted again after a failed setup owns its edits',
+    async t => {
+        const reports = catchReports()
+        const faulty = setupFaultHighlighter()
+        const el = document.createElement('markdown-area') as MdArea
+        el.id = 'failed-setup-again'
+        el.textContent = 'abc'
+        try {
+            useHighlighter(faulty)
+            document.body.appendChild(el)
+            t.equal(reports.errors.length, 1, 'the setup error is reported')
+            el.remove()
+            await Promise.resolve()
+            await Promise.resolve()
+
+            useHighlighter(null)
+            document.body.appendChild(el)
+            t.equal(el.value, 'abc', 'value once set up again')
+            el.value = 'xyz'
+            await nextFrame()
+            let inputs = 0
+            el.addEventListener('input', () => { inputs++ })
+            el.focus()
+            el.setSelectionRange(3, 3)
+            await taskTurn()
+            userEdit('insertText', false, 'x')
+            t.equal(el.value, 'xyzx', 'value after typing')
+            t.equal(inputs, 1, 'one input event')
+            el.dispatchEvent(undoKey())
+            t.equal(el.value, 'xyz', 'one undo restores the value')
+        } finally {
+            reports.restore()
+            useHighlighter(null)
+            el.remove()
+        }
+    })
+
+const microtasks = async (n:number) => {
+    for (let i = 0; i < n; i++) await Promise.resolve()
+}
+
+test('a name attribute added after setup puts the host in FormData',
+    async t => {
+        const form = document.createElement('form')
+        form.innerHTML = '<markdown-area id="name-attr-late">hi' +
+            '</markdown-area>'
+        document.body.appendChild(form)
+        const el = await waitFor('#name-attr-late') as MdArea
+        try {
+            el.setAttribute('name', 'n')
+            t.deepEqual(new FormData(form).getAll('n'), ['hi'],
+                'same task as the write')
+
+            el.remove()
+            el.setAttribute('name', 'm')
+            form.appendChild(el)
+            t.deepEqual(new FormData(form).getAll('m'), ['hi'],
+                'renamed while detached, same task')
+
+            el.remove()
+            await microtasks(3)
+            el.setAttribute('name', 'k')
+            form.appendChild(el)
+            await microtasks(3)
+            t.deepEqual(new FormData(form).getAll('k'), ['hi'],
+                'renamed while torn down')
+        } finally {
+            form.remove()
+        }
+    })
+
+test('setCustomValidity converts its argument like a textarea', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="custom-validity-convert"></markdown-area>'
+    )
+    const el = await waitFor('#custom-validity-convert') as MdArea&{
+        setCustomValidity(m:unknown):void;
+        validity:ValidityState;
+        checkValidity():boolean;
+    }
+    const ta = document.createElement('textarea')
+    try {
+        for (const msg of [null, undefined, 0, '', 'bad']) {
+            const label = String(msg)
+            ta.setCustomValidity(msg as unknown as string)
+            el.setCustomValidity(msg)
+            t.equal(el.validity.customError, ta.validity.customError,
+                `customError for ${label}`)
+            t.equal(el.checkValidity(), ta.checkValidity(),
+                `checkValidity for ${label}`)
+        }
+    } finally {
+        el.remove()
+    }
+})
+
+test('setCustomValidity gives the message a textarea gives', async t => {
+    const { el, internals } =
+        await hostWithInternals('custom-validity-message', '')
+    const ta = document.createElement('textarea')
+    try {
+        for (const msg of [null, undefined, 0]) {
+            ta.setCustomValidity(msg as unknown as string)
+            el.setCustomValidity(msg as unknown as string)
+            t.equal(internals.validationMessage, ta.validationMessage,
+                `message for ${String(msg)}`)
+        }
+    } finally {
+        el.remove()
+    }
+})
+
+test('a custom validity message survives removal and reinsertion',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="custom-validity-reinsert"></markdown-area>'
+        )
+        const el = await waitFor('#custom-validity-reinsert') as MdArea&{
+            setCustomValidity(m:string):void;
+            validity:ValidityState;
+            checkValidity():boolean;
+        }
+        try {
+            el.setCustomValidity('bad')
+            el.remove()
+            await microtasks(3)
+            document.body.appendChild(el)
+            await microtasks(3)
+            t.equal(el.validity.customError, true, 'customError is kept')
+            t.equal(el.checkValidity(), false, 'still invalid')
+
+            el.remove()
+            await microtasks(3)
+            el.setCustomValidity('')
+            document.body.appendChild(el)
+            await microtasks(3)
+            t.equal(el.validity.customError, false,
+                'cleared while torn down')
+        } finally {
+            el.remove()
+        }
+    })
+
+test('value setters convert non-strings like a textarea', async t => {
+    const inputs:unknown[] = [null, undefined, 0, { a:1 }, 'x']
+    for (const [i, input] of inputs.entries()) {
+        for (const key of ['value', 'defaultValue'] as const) {
+            const label = `${key} = ${String(input)}`
+            const ta = document.createElement('textarea')
+            ;(ta as any)[key] = input
+
+            const early = document.createElement('markdown-area') as MdArea
+            early.id = `convert-early-${key}-${i}`
+            ;(early as any)[key] = input
+            document.body.appendChild(early)
+            await waitFor('#' + early.id)
+            t.equal(early.value, ta.value, `${label} before setup: value`)
+            t.equal(early.defaultValue, ta.defaultValue,
+                `${label} before setup: defaultValue`)
+            early.remove()
+
+            const late = document.createElement('markdown-area') as MdArea
+            late.id = `convert-late-${key}-${i}`
+            document.body.appendChild(late)
+            await waitFor('#' + late.id)
+            try {
+                ;(late as any)[key] = input
+                // After setup the value no longer follows the default,
+                // so only the written property is compared.
+                t.equal(late[key], ta[key], `${label} after setup`)
+            } catch (err) {
+                t.fail(`${label} after setup threw ${String(err)}`)
+            } finally {
+                late.remove()
+            }
+        }
+    }
+})
+
+// faults/set-range-text-without-range-uses-document-selection.md
+test('an unfocused host keeps its own selection', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="own-sel"></markdown-area>' +
+        '<input id="own-sel-other">'
+    )
+    const el = await waitFor('#own-sel') as MdArea
+    const other = await waitFor('#own-sel-other') as HTMLInputElement
+    try {
+        el.value = 'hello world'
+        el.focus()
+        el.setSelectionRange(2, 5)
+        await nextTask()
+        other.focus()
+        await nextTask()
+        t.deepEqual([el.selectionStart, el.selectionEnd], [2, 5],
+            'the selection it had before losing focus')
+
+        el.setSelectionRange(1, 3)
+        t.equal(document.activeElement, other, 'focus stays put')
+        t.deepEqual([el.selectionStart, el.selectionEnd], [1, 3],
+            'the selection set by script')
+
+        el.setRangeText('X')
+        t.equal(document.activeElement, other, 'focus stays put')
+        t.equal(el.value, 'hXlo world', 'the stored selection is replaced')
+        t.deepEqual([el.selectionStart, el.selectionEnd], [1, 2],
+            'preserve mode adjusts the stored selection')
+
+        el.setRangeText('YY', 0, 1, 'select')
+        t.equal(document.activeElement, other, 'focus stays put')
+        t.deepEqual([el.selectionStart, el.selectionEnd], [0, 2],
+            'select mode selects the replacement')
+    } finally {
+        el.remove()
+        other.remove()
+    }
+})
+
+test('a page selection that focuses the host is kept', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="own-sel-page"></markdown-area>'
+    )
+    const el = await waitFor('#own-sel-page') as MdArea
+    try {
+        el.value = 'hello'
+        const text = contentNodes(el)
+            .find(node => node.nodeType === Node.TEXT_NODE)!
+        document.getSelection()!.collapse(text, 3)
+        await nextTask()
+        t.equal(document.activeElement, el, 'the selection focused the host')
+        t.deepEqual([el.selectionStart, el.selectionEnd], [3, 3],
+            'the page selection')
+        userEdit('insertText', false, 'X')
+        t.equal(el.value, 'helXlo', 'typing lands at the page selection')
+    } finally {
+        el.remove()
+    }
+})
+
+test('setRangeText on an unfocused host replaces its selection',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="own-sel-zero"></markdown-area>'
+        )
+        const el = await waitFor('#own-sel-zero') as MdArea
+        try {
+            el.value = '0'
+            el.setSelectionRange(0, 1)
+            el.setRangeText('')
+            t.equal(el.value, '', 'the selected text is replaced')
+        } finally {
+            el.remove()
+        }
+    })
+
+test('a host never selected reports what a textarea does', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="own-sel-new">abc</markdown-area>'
+    )
+    const el = await waitFor('#own-sel-new') as MdArea
+    const tw = document.createElement('textarea')
+    tw.textContent = 'abc'
+    document.body.appendChild(tw)
+    try {
+        t.deepEqual([el.selectionStart, el.selectionEnd],
+            [tw.selectionStart, tw.selectionEnd], 'from markup')
+        el.value = 'hello'
+        tw.value = 'hello'
+        t.deepEqual([el.selectionStart, el.selectionEnd],
+            [tw.selectionStart, tw.selectionEnd], 'after a value set')
+    } finally {
+        el.remove()
+        tw.remove()
+    }
+})
+
+test('focus puts the selection back, direction included', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="own-sel-focus"></markdown-area>' +
+        '<input id="own-sel-focus-other">'
+    )
+    const el = await waitFor('#own-sel-focus') as MdArea
+    const other = await waitFor('#own-sel-focus-other') as HTMLInputElement
+    try {
+        el.value = 'hello world'
+        el.focus()
+        selectFromTo(el, 5, 1)
+        await selectionSettled()
+        other.focus()
+        await nextTask()
+        el.focus()
+        t.deepEqual([el.selectionStart, el.selectionEnd], [1, 5],
+            'the offsets it had')
+        t.equal(liveDirection(), 'backward', 'the direction it had')
+
+        other.focus()
+        el.setSelectionRange(2, 4)
+        el.focus()
+        t.deepEqual([el.selectionStart, el.selectionEnd], [2, 4],
+            'the selection set while unfocused')
+        t.equal(liveDirection(), 'forward', 'set forward')
+    } finally {
+        el.remove()
+        other.remove()
+    }
+})
+
+// faults/undo-caret-stale-after-script-caret-move.md
+test('undo restores a caret moved by script in the same task',
+    async t => {
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="undo-script-caret"></markdown-area>'
+        )
+        const el = await waitFor('#undo-script-caret') as MdArea
+        try {
+            el.focus()
+            await nextTask()
+            userEdit('insertText', false, 'a')
+            el.setSelectionRange(0, 0)
+            userEdit('insertText', false, 'b')
+            t.equal(el.value, 'ba', 'typed at the moved caret')
+            el.dispatchEvent(undoKey())
+            t.equal(el.value, 'a', 'one step undone')
+            selectionIs(t, el, 0, 0, 'the caret the edit was made at')
+        } finally {
+            el.remove()
+        }
+    })
+
+/** A same-origin iframe and a host moved into it in the same task. */
+async function hostInFrame (id:string, value:string):Promise<{
+    el:MdArea;
+    idoc:Document;
+    done:() => void;
+}> {
+    const iframe = document.createElement('iframe')
+    document.body.appendChild(iframe)
+    const idoc = iframe.contentDocument!
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        `<markdown-area id="${id}"></markdown-area>`
+    )
+    const el = await waitFor(`#${id}`) as MdArea
+    el.value = value
+    await nextTask()
+    // A framework moves an element in the task that created it.
+    idoc.body.appendChild(el)
+    await nextFrame()
+    return {
+        el,
+        idoc,
+        done:() => {
+            el.remove()
+            iframe.remove()
+        },
+    }
+}
+
+function rendersValue (t:Test, el:MdArea, what:string):void {
+    t.equal(serializeNodes(contentNodes(el)), renderPreview(el.value),
+        `${what}: the host shows the rendered value`)
+}
+
+test('a host moved into an iframe takes value writes and undoes',
+    async t => {
+        const { el, idoc, done } = await hostInFrame('adopted-writes', '')
+        try {
+            el.value = '**a**'
+            t.equal(el.value, '**a**', 'value reads back')
+            await nextFrame()
+            rendersValue(t, el, 'after a value write')
+
+            el.focus()
+            el.setSelectionRange(5, 5)
+            await nextTask()
+            nativeExec.call(idoc, 'insertText', false, 'b')
+            t.equal(el.value, '**a**b', 'typing lands')
+            await nextFrame()
+            rendersValue(t, el, 'after typing')
+
+            historyCommand(el, 'historyUndo')
+            t.equal(el.value, '**a**', 'undo restores the earlier value')
+            await nextFrame()
+            rendersValue(t, el, 'after undo')
+        } finally {
+            done()
+        }
+    })
+
+test('execCommand in an iframe reaches a host moved there', async t => {
+    const { el, idoc, done } = await hostInFrame('adopted-script', 'XY')
+    try {
+        el.focus()
+        el.setSelectionRange(1, 1)
+        await selectionSettled()
+        const inputs = countInputs(el)
+        idoc.execCommand('insertText', false, 'aa\naa')
+        t.equal(el.value, 'Xaa\naaY', 'both lines')
+        t.equal(inputs(), 1, 'one input event')
+        historyCommand(el, 'historyUndo')
+        t.equal(el.value, 'XY', 'one undo step')
+    } finally {
+        done()
+    }
+})
+
+test('a host moved back from an iframe still renders and undoes',
+    async t => {
+        const { el, done } = await hostInFrame('adopted-back', 'a')
+        try {
+            el.value = '*x*'
+            await nextFrame()
+            document.body.appendChild(el)
+            await nextFrame()
+            el.value = '# b'
+            await nextFrame()
+            rendersValue(t, el, 'after a value write')
+
+            el.focus()
+            el.setSelectionRange(3, 3)
+            await selectionSettled()
+            const inputs = countInputs(el)
+            document.execCommand('insertText', false, 'c\nd')
+            t.equal(el.value, '# bc\nd', 'script edit lands')
+            t.equal(inputs(), 1, 'one input event')
+            await nextFrame()
+            rendersValue(t, el, 'after the edit')
+
+            historyCommand(el, 'historyUndo')
+            t.equal(el.value, '# b', 'undo restores the earlier value')
+        } finally {
+            done()
+        }
+    })
+
+// -- Foreign DOM writes: page script writes the host's children --
+
+async function foreignHost (id:string, value:string, attrs = '') {
+    const form = document.createElement('form')
+    form.innerHTML = `<markdown-area id="${id}" name="n" ${attrs}>` +
+        '</markdown-area>'
+    document.body.appendChild(form)
+    const el = await waitFor(`#${id}`) as MdArea&{ validity:ValidityState }
+    el.value = value
+    await twoFrames()
+    const inputs = { count:0 }
+    el.addEventListener('input', () => { inputs.count++ })
+    return { el, form, inputs }
+}
+
+function reconciled (
+    t:Test,
+    el:MdArea,
+    form:HTMLFormElement,
+    what:string,
+):void {
+    const value = el.value
+    t.equal(value, el.textContent, `${what}: value is the host text`)
+    t.equal(new FormData(form).get('n'), value, `${what}: form value`)
+    t.equal(el.matches(':state(empty)'), value === '', `${what}: empty`)
+    t.ok(el.lastChild instanceof HTMLBRElement, `${what}: line end`)
+    t.equal(
+        serializeNodes(contentNodes(el)),
+        renderPreview(value),
+        `${what}: the host holds the render`
+    )
+}
+
+const foreignWrites:[string, (el:Element) => void, string][] = [
+    ['textContent', el => { el.textContent = 'x' }, 'x'],
+    ['append an element', el => {
+        const b = document.createElement('b')
+        b.textContent = 'X'
+        el.appendChild(b)
+    }, '**a** bX'],
+    ['remove a span', el => { el.querySelector('span')!.remove() }, ' b'],
+    ['change a text node', el => {
+        (el.lastChild!.previousSibling as Text).data = ' c'
+    }, '**a** c'],
+    ['remove the line end', el => { el.lastChild!.remove() }, '**a** b'],
+    ['write CRLF', el => { el.textContent = 'a\r\nb' }, 'a\nb'],
+]
+
+for (const [name, write, expected] of foreignWrites) {
+    test(`a foreign write is adopted by the next frame: ${name}`,
+        async t => {
+            const id = `foreign-${name.replaceAll(' ', '-')}`
+            const { el, form, inputs } = await foreignHost(id, '**a** b')
+            write(el)
+            await twoFrames()
+            t.equal(el.value, expected, 'the value')
+            reconciled(t, el, form, name)
+            t.equal(inputs.count, 0, 'no input event')
+
+            el.dispatchEvent(undoKey())
+            t.equal(el.value, '**a** b', 'one undo restores the value')
+            form.remove()
+        })
+}
+
+test('a foreign write that empties a required host is valueMissing',
+    async t => {
+        const { el, form } = await foreignHost('foreign-required', '>',
+            'required')
+        el.querySelector('span')?.remove()
+        el.textContent = ''
+        await twoFrames()
+        reconciled(t, el, form, 'emptied')
+        t.ok(el.validity.valueMissing, 'valueMissing')
+        form.remove()
+    })
+
+test('a foreign write on a host removed and inserted again is adopted',
+    async t => {
+        const { el, form } = await foreignHost('foreign-reinsert', '>')
+        el.remove()
+        el.textContent = 'foo'
+        form.appendChild(el)
+        await twoFrames()
+        t.equal(el.value, 'foo')
+        reconciled(t, el, form, 'reinsert')
+        form.remove()
+    })
+
+test('typing right after a foreign write keeps the written text',
+    async t => {
+        const { el, form } = await foreignHost('foreign-typed', '',
+            'maxlength="2"')
+        el.appendChild(document.createTextNode('**'))
+        el.focus()
+        el.setSelectionRange(0, 0)
+        // queued before the element can post a task of its own
+        await new Promise(resolve => setTimeout(resolve))
+        userEdit('insertText', false, 'x')
+        await twoFrames()
+        t.equal(el.value, '**', 'only the typed character is cut')
+        reconciled(t, el, form, 'typed')
+        form.remove()
+    })
+
+test('typing after a final newline once a write took the line end',
+    async t => {
+        const { el, form } = await foreignHost('foreign-lineend', '')
+        el.textContent = 'a\n'
+        el.focus()
+        el.setSelectionRange(2, 2)
+        await selectionSettled()
+        userEdit('insertText', false, 'x')
+        await twoFrames()
+        t.equal(el.value, 'a\nx')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'a\n', 'the written value is its own step')
+        form.remove()
+    })
+
+test('the element writes are not adopted as foreign writes', async t => {
+    const { el, form } = await foreignHost('foreign-own', 'a')
+    el.focus()
+    el.setSelectionRange(1, 1)
+    await selectionSettled()
+    userEdit('insertText', false, 'b')
+    await twoFrames()
+    el.dispatchEvent(undoKey())
+    await twoFrames()
+    t.equal(el.value, 'a', 'typing is one step')
+
+    el.value = 'c'
+    el.setRangeText('d', 1, 1)
+    await twoFrames()
+    el.dispatchEvent(undoKey())
+    await twoFrames()
+    t.equal(el.value, 'cd', 'the element writes add no undo step')
+
+    const writes = new MutationObserver(() => {})
+    writes.observe(el, { childList:true, characterData:true, subtree:true })
+    await twoFrames()
+    await twoFrames()
+    t.equal(writes.takeRecords().length, 0, 'no frame loop')
+    writes.disconnect()
+    form.remove()
+})
+
+test('undo after a foreign write that follows setRangeText',
+    async t => {
+        const { el, form } = await foreignHost('foreign-range', 'a')
+        el.setRangeText('b', 1, 1)
+        el.textContent = 'z'
+        await twoFrames()
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'ab', 'the value before the foreign write')
+        form.remove()
+    })
+
+test('a foreign write during a composition is adopted after it',
+    async t => {
+        const { el, form, inputs } =
+            await foreignHost('foreign-composing', 'a')
+        el.focus()
+        compose(el, 'start')
+        el.textContent = 'b'
+        await twoFrames()
+        t.equal(new FormData(form).get('n'), 'a', 'not during')
+        t.ok(!(el.lastChild instanceof HTMLBRElement), 'no write')
+        compose(el, 'end')
+        await twoFrames()
+        reconciled(t, el, form, 'after')
+        t.equal(inputs.count, 0, 'no input event')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'a', 'its own undo step')
+        form.remove()
+    })
+
+test('a script edit right after a foreign write is a second step',
+    async t => {
+        const { el, form } = await foreignHost('foreign-then-api', 'a')
+        el.textContent = 'b'
+        el.setRangeText('c', 1, 1)
+        await twoFrames()
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'a', 'the write has a step of its own')
+
+        el.value = 'a'
+        el.textContent = 'b'
+        el.focus()
+        el.setSelectionRange(1, 1)
+        document.execCommand('insertText', false, 'c')
+        await twoFrames()
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'b', 'undo keeps the written value')
+        form.remove()
+    })
+
+test('a delete right after a foreign write is an edit', async t => {
+    const { el, form, inputs } = await foreignHost('foreign-delete', 'ab')
+    el.insertBefore(document.createTextNode('c'), el.lastChild)
+    el.focus()
+    el.setSelectionRange(3, 3)
+    await selectionSettled()
+    userEdit('delete')
+    t.equal(el.value, 'ab', 'the delete removed the written text')
+    t.equal(inputs.count, 1, 'the delete fires input')
+    await twoFrames()
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'abc', 'undo restores the written value')
+    form.remove()
+})
+
+test('a value nested past the cap sets up, reads back and renders',
+    async t => {
+        // Both overflowed the render's stack before the nesting cap.
+        const initial = '>'.repeat(5000) + ' a'
+        const value = '> - '.repeat(1173)
+        const el = document.createElement('markdown-area') as MdArea
+        el.id = 'nested-past-cap'
+        el.textContent = initial
+        document.body.appendChild(el)
+        await waitFor('#nested-past-cap')
+        try {
+            t.equal(el.value, initial, 'the default from children reads back')
+            el.value = value
+            t.equal(el.value, value, 'a set value reads back')
+            t.equal(serializeNodes(contentNodes(el)), renderPreview(value),
+                'the host holds the render of the value')
+        } finally {
+            el.remove()
+        }
+    })
+
+test('a fence in a quote or list item is highlighted in the host',
+    async t => {
+        const calls:string[] = []
+        useHighlighter({
+            highlight:(code, lang) => {
+                calls.push(code)
+                return lang === 'js' ?
+                    '<i>' + code.replace(/&/g, '&amp;')
+                        .replace(/</g, '&lt;') + '</i>' :
+                    null
+            }
+        })
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="hl-container-fence"></markdown-area>'
+        )
+        const el = await waitFor('#hl-container-fence') as MdArea
+        try {
+            const value = '> ```js\n> a < b\n>\n> c\n> ```\n\n' +
+                '- ```js\n  x\n  ```'
+            el.value = value
+            await nextFrame()
+
+            t.ok(calls.includes('a < b\n\nc'), 'the quoted code, unprefixed')
+            t.ok(calls.includes('x'), 'the code in the list item')
+            t.equal(el.querySelectorAll('.md-fenced-code i').length, 2,
+                'both fences are highlighted')
+            t.equal(el.value, value, 'the value is kept')
+            t.equal(el.textContent, value, 'the host text is the value')
+
+            el.value = value + '\n- ```js\n  y\n  ```'
+            await nextFrame()
+            t.equal(el.textContent, el.value, 'an edit keeps the text')
+            t.equal(el.querySelectorAll('.md-fenced-code i').length, 3,
+                'the new fence is highlighted')
+        } finally {
+            useHighlighter(null)
+            el.remove()
+        }
+    })
+
+test('a highlighter that changes its code leaves the value intact',
+    async t => {
+        const value = 'a *b*\n\n```js\nlet x = 1\nlet y = 2\n```\n\nc'
+        useHighlighter({
+            highlight:code => code.replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;').replace(/\n/g, '<br>') + '!'
+        })
+        document.body.insertAdjacentHTML(
+            'beforeend',
+            '<markdown-area id="hl-unfaithful"></markdown-area>'
+        )
+        const el = await waitFor('#hl-unfaithful') as MdArea
+        el.value = value
+        await nextFrame()
+
+        t.equal(el.textContent, value, 'the host shows the value')
+        t.equal(el.value, value, 'the value reads back')
+        t.equal(
+            serializeNodes(contentNodes(el)),
+            renderPreview(value),
+            'the host holds the render'
+        )
+        t.ok(el.querySelector('.md-em'), 'other blocks keep their styling')
+
+        useHighlighter(null)
+        el.remove()
+    })
