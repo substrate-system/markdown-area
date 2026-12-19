@@ -3,7 +3,7 @@
  * imports this before the element module, so the engine is in place
  * when `define()` upgrades hosts already in the page.
  */
-import * as preact from '@preact/signals-core'
+import * as preact from '@preact/signals'
 import { signals } from 'microtags/signals/preact'
 
 signals(preact)

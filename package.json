@@ -61,7 +61,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@preact/signals-core": "^1.15.0",
+    "@preact/signals": "^2.12.0",
     "marked": "~18.3.0",
     "microtags": "^0.1.12"
   },
@@ -70,7 +70,6 @@
     "@hegeldev/hegel": "^0.6.6",
     "@nichoth/microtask": "^0.0.6",
     "@nichoth/review": "^0.0.7",
-    "@preact/signals": "^2.12.0",
     "@substrate-system/debug": "^0.9.60",
     "@substrate-system/dom": "^0.1.17",
     "@substrate-system/redeye": "^0.1.11",
