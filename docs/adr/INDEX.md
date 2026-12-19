@@ -36,12 +36,15 @@ template-only scaffold decision, removed) is absent.
 | [ADR-026](ADR-026-line-end-br.md) | End the host's text with a `<br>` | 2026-12-14 |
 | [ADR-027](ADR-027-render-never-throws-or-loses-text.md) | The render never throws and never loses text | 2026-12-16 |
 | [ADR-028](ADR-028-textarea-parity-for-undocumented-behavior.md) | Textarea parity resolves behavior the docs do not cover | 2026-12-16 |
+| [ADR-029](ADR-029-preact-signals-engine-by-default.md) | Run on Preact signals by default, any engine through `/generic` | 2026-12-18 |
 
-These describe `microtags` `^0.1.4`. That version is required, not
+These describe `microtags` `^0.1.12`. That version is required, not
 incidental: 0.1.4 is the first version whose `setup()` skips
 `customElements.define` when the tag is already registered
-([ADR-002](ADR-002-idempotent-registration.md)). Note that a `^` range
-on a `0.x` version allows patch-level updates only, so moving to a new
-minor is always a deliberate edit.
+([ADR-002](ADR-002-idempotent-registration.md)), and 0.1.12 the first
+that runs a page on one registered signal engine and reads a prop
+through `.value` ([ADR-029](ADR-029-preact-signals-engine-by-default.md)).
+Note that a `^` range on a `0.x` version allows patch-level updates
+only, so moving to a new minor is always a deliberate edit.
 
 See also [the glossary](../GLOSSARY.md).

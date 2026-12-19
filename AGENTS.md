@@ -102,11 +102,17 @@ in the task that writes them (`name` syncs the form value), so a
 MutationObserver is too late. They are declared with `withProps` only to
 make them observed attributes, and setup follows them with `ctx.effect`,
 which runs inside `attributeChangedCallback`. `SYNC_ATTRIBUTES` in
-`src/index.ts` lists them again to delete the accessors microtags adds:
+`src/element.ts` lists them again to delete the accessors microtags adds:
 with one, a framework sets a property instead of writing the attribute.
 Add a new one to both places. `withProps` must come before
 `.formAssociated()` (its type drops `internals`), and the class is cast
 back to a type with no props, or `render()` requires them.
+
+Since microtags 0.1.12 a prop is a signal: read it as
+`ctx.props.<name>.value`, never call it (a call throws at runtime, and
+esbuild bundles it without a type error). An effect that reads a prop
+only to subscribe passes the value to `track()`; a bare `.value`
+statement or `void` fails lint.
 
 The server `render` statics use `renderRecord`, whose `m` is empty, so
 these declared props are never written as attributes. Keep it that way:
@@ -114,7 +120,7 @@ a `false` written as `readonly="false"` locks the host.
 
 ### Public element type
 
-`MarkdownAreaElement` in `src/index.ts` is written by hand; nothing
+`MarkdownAreaElement` in `src/element.ts` is written by hand; nothing
 ties it to the members that setup defines on the host. Change it, the
 README's Properties and Methods tables, and `test/types.ts` together.
 
@@ -125,7 +131,7 @@ narrower parameter) needs a `// @ts-expect-error` line.
 ### Undo history module
 
 `src/history.ts` is a pure module with no DOM dependency. It owns the
-undo/redo stack and grouping logic. `src/index.ts` calls it on each
+undo/redo stack and grouping logic. `src/element.ts` calls it on each
 input and on undo/redo shortcuts.
 
 `UndoHistory.push(entry, kind, before)` takes the selection from
@@ -153,7 +159,7 @@ selection it is given and returns, so never rely on object identity. A
 clock that steps back ends the typing group.
 
 For typed input, `before` is the host's stored `selection` in
-`src/index.ts` (see "Selection API and formatting").
+`src/element.ts` (see "Selection API and formatting").
 `document.execCommand('insertText')` does NOT fire `beforeinput` in the
 tapout/Chromium test runner, so it is tracked on `selectionchange` and
 only refined on `beforeinput`. Any new path that commits an edit and
@@ -226,9 +232,11 @@ pair, other text between the halves. Measure a real textarea before
 changing these rules.
 
 `document.execCommand` in a test is therefore a page's edit, not a
-keystroke. To test typing (undo grouping), use `userEdit` in
-`test/index.ts`, the original `execCommand` taken before the wrapper is
-installed. A native keystroke after a final newline lands before that
+keystroke. To test typing (undo grouping), use `userEdit` from
+`test/_page-exec.ts`, the original `execCommand` taken before the
+wrapper is installed. `test/index.ts` imports that module first: its
+early host sets up, and wraps `execCommand`, during the import. A page
+patch the element must wrap goes there too. A native keystroke after a final newline lands before that
 newline; the handler's rebuild hides this for script inserts.
 
 After a browser edit the DOM can hold nodes a render never writes, and
@@ -340,7 +348,7 @@ down host (the Hegel leak probes count them).
 `src/tokenizer.ts` and `src/live-preview.ts` are pure modules with no
 DOM dependency -- they run in Node for server render and in the browser.
 `src/selection.ts` requires a browser DOM (uses TreeWalker and
-Selection API). All three are consumed by `src/index.ts`.
+Selection API). All three are consumed by `src/element.ts`.
 
 ### Tokenizer and marked lexer
 
@@ -550,7 +558,7 @@ saved state back; a copy of only `start` and `end` comes back forward.
 Do not restore with `addRange`, which has no direction.
 
 Any code path that changes the host's displayed text must call
-`applyPreview()`, the per-host function inside setup in `src/index.ts`
+`applyPreview()`, the per-host function inside setup in `src/element.ts`
 and the only writer of the host's children. Do not set
 `host.textContent` or `host.innerHTML` elsewhere. This includes form
 lifecycle callbacks (reset, restore), the value setter, undo/redo and
@@ -623,7 +631,7 @@ does not, so a new render gap fails one property, not all of them.
 ### Foreign DOM writes
 
 A page's own write to the host's children is adopted by
-`adoptForeignWrite()` in `src/index.ts`: its own undo step, no `input`
+`adoptForeignWrite()` in `src/element.ts`: its own undo step, no `input`
 event. It tells a write apart by `committed`, the host text as of the
 element's last edit. `applyPreview()` and `commitInput()` set it; a new
 path that lets the text change must set it too, or its edit is adopted
@@ -685,7 +693,7 @@ final newline when the empty last line is typed on. It has no text, so
 ### Code highlighter seam
 
 `useHighlighter()` and the `Highlighter` type live in
-`src/live-preview.ts` and are re-exported from `src/index.ts`. The
+`src/live-preview.ts` and are re-exported from `src/element.ts`. The
 installed highlighter is module-global (one per page / Node process),
 so every test that installs one must call `useHighlighter(null)` before
 it ends. `renderPreview` calls it only for fenced code with an info
@@ -744,7 +752,7 @@ with `ctx.onCleanup(fn)`. It runs one microtask after the host is
 removed (so a same-tick re-insert keeps its setup); tests that check
 teardown must `await` a couple of microtasks after `el.remove()`.
 
-The setup body runs inside `runSetup()` in `src/index.ts`. It registers
+The setup body runs inside `runSetup()` in `src/element.ts`. It registers
 the release of each listener, observer and watcher through `onRelease`
 right after creating it, not in one cleanup at the end, so a setup that
 throws partway releases what it made. `runSetup()` then removes
@@ -783,8 +791,8 @@ Whatever drops `watchEdits()` records without a render must do the same.
 `src/prism.ts` is the opt-in `/prism` entry. It is the only module
 that imports Prism, and it imports `prismjs/components/prism-core.js`,
 not `prismjs` (the main file bundles several grammars). Never import
-it from `src/index.ts` or `src/live-preview.ts` -- the main entry's
-build must stay Prism-free.
+it from `src/index.ts`, `src/element.ts` or `src/live-preview.ts` --
+the main entry's build must stay Prism-free.
 
 Prism v1 grammar files (`prismjs/components/prism-*.js`) write into a
 global `Prism` and do not load their own dependencies. The adapter sets
@@ -828,6 +836,54 @@ minified ESM output, so it runs after `build-esm:min`.
 target in a fresh Node process, with `require(esm)` off for `require`.
 A new runtime dependency must load that way or be bundled.
 
+### Signal engine and entry modules
+
+The component lives in `src/element.ts`, which imports `define` and its
+types from `microtags/generic`, never from `microtags` (that entry has
+alien-signals built in and registers it). `src/index.ts`, the default
+entry, imports `src/engine.ts` first, which registers
+`@preact/signals-core` with `signals()` from `microtags/signals/preact`,
+then re-exports the element module. Keep that order: the element
+module's `define()` upgrades hosts already in the page, and with no
+engine microtags throws "no signal engine". New component code goes in
+`src/element.ts`; `src/index.ts` holds nothing else.
+
+`@preact/signals-core` is external in the CommonJS build, as
+`microtags` is, so a consumer shares the app's copy; two copies are two
+engines and microtags throws. The `/min` files bundle their own copy
+and cannot share one. A test of the default entry's engine registers the
+app's `@preact/signals-core` after importing the entry and checks it
+does not throw (`test/dist.ts`). A host present before the import is
+made by `test/_early-host.ts`, imported ahead of the entry in
+`test/preact.ts`. That one upgrades on the app's engine, so it cannot
+show that the default entry registers its own before `define()`;
+`test/_early-default-host.ts` does, in `test/index.ts`, a bundle that
+registers no engine. Its test must check something only a set-up host
+does (a `value` write reaching `textContent`): the prototype's early
+accessors answer `value` without setup.
+
+`src/generic.ts` (`/generic`) re-exports the element module and
+registers no engine; the page registers its own first. Both entries
+must export the same names, so a new export goes in `src/element.ts`,
+never in either entry. The `./*` export publishes every `src/*.ts`
+module, so a new one is a public subpath and the dist suite loads it
+with no engine registered. Engine checks in `test/dist.ts` each run in
+a fresh process, since a process holds one engine; `alien-signals` is a
+dev dependency for them and must stay the copy microtags resolves.
+`test/preact.ts` imports `test/_app-engine.ts` first, which registers
+the app's `@preact/signals` the way a Preact SPA does; the default
+entry then registers the same engine again, which must not throw. Keep
+that import ahead of `_early-host` and the entry. A test there can
+define its own component with `define` from `microtags/generic` and
+drive it with a raw `@preact/signals` signal.
+
+`test/generic.ts` (`test:generic`) runs `/generic` on alien-signals,
+registered by `test/_alien-engine.ts`, imported ahead of
+`src/generic.ts`. An engine is page-global, so a suite on another
+engine needs its own bundle and script; never import an entry that
+registers an engine into it. Without the engine import, every host
+fails to set up, which is a quick check that the suite depends on it.
+
 ### Demo and README loaders stay in sync
 
 `example/index.ts` installs the Prism adapter with the same language
@@ -841,7 +897,7 @@ inserting text containing `\n` that way can drop the newlines.
 
 `MarkdownArea.render({}, { children: 'markdown text' })` passes the
 default value through the `children` option. `renderRecord` in
-`src/index.ts` turns it into the same span markup the browser would.
+`src/element.ts` turns it into the same span markup the browser would.
 
 Do not add `.render()` to the builder, or a `renderParts` static that a
 host's `constructor` can reach: microtags would fill a blank host with
@@ -939,7 +995,7 @@ behavior below that guard. A synthetic `KeyboardEvent` needs
 
 ### List continuation and exit
 
-The Enter handler in `src/index.ts` intercepts Enter (without
+The Enter handler in `src/element.ts` intercepts Enter (without
 Ctrl/Meta) to continue or exit lists. `listEnter()` in
 `src/list-enter.ts` decides, and `marked` is the judge: a loose regex
 (a bullet or 1-9 digits, then a space or tab) only gates the lex. The
@@ -1042,7 +1098,7 @@ this worktree; otherwise wait (see "Tapout port contention").
 
 `selectionStart`, `selectionEnd`, `setSelectionRange()`, `select()`,
 and `setRangeText()` are defined as `Object.defineProperty` on the
-host in `src/index.ts`. They use `saveCaret` / `restoreCaret` from
+host in `src/element.ts`. They use `saveCaret` / `restoreCaret` from
 `src/selection.ts` for character-offset-based DOM selection.
 
 `setRangeText()` follows Web IDL: an arity or `selectMode` error is a
@@ -1120,6 +1176,17 @@ class names are the semver-covered styling API.
 ### Install
 
 Use `npm ci --prefer-offline --no-audit --no-fund` in worktrees.
+
+The repo has no lockfile, so an install resolves the newest versions in
+range. `marked` is held at `~18.3.0`: 18.4 no longer throws on the input
+the tokenizer tests use for a throw, and fails the bounded-lexer
+comparison in `test/live-preview.ts`. `overrides` in `package.json`
+holds tapout's `playwright` at 1.65.2, whose Chromium build (1255) is in
+the local Playwright cache; a newer one fails with `Executable doesn't
+exist`. Each `playwright` version names its build in
+`playwright-core/browsers.json`. Raise either pin as a change of its
+own, with the suites passing on the new version. `test:types` needs `@types/node`, a direct
+dev dependency since nothing else brings it in.
 
 ### Preact and props set before setup
 

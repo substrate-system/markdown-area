@@ -2,6 +2,10 @@
 
 **Date:** 2026-07-28
 
+Amended by [ADR-029](ADR-029-preact-signals-engine-by-default.md):
+since microtags 0.1.12 a prop is read through `.value`, and `define`
+comes from `microtags/generic`.
+
 ## Context
 
 A custom element can extend `HTMLElement` directly, but every component

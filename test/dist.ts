@@ -114,6 +114,65 @@ for (const how of ['import', 'require'] as Condition[]) {
     }
 }
 
+// microtags throws when a page registers a second, different engine.
+// The `/min` files bundle their own copy, so only the others can share.
+test('the main entry runs on Preact signals', t => {
+    t.equal(run(
+        `await import('${PKG}')\n` +
+        "const { signals } = await import('microtags/signals/preact')\n" +
+        "signals(await import('@preact/signals-core'))\n"
+    ), '', 'the ES module entry shares the page\'s Preact signals')
+
+    t.equal(run(
+        "import { createRequire } from 'node:module'\n" +
+        "const req = createRequire(process.cwd() + '/package.json')\n" +
+        `req('${PKG}')\n` +
+        "req('microtags/signals/preact')" +
+        ".signals(req('@preact/signals-core'))\n",
+        ['--no-experimental-require-module']
+    ), '', 'the CommonJS entry shares the page\'s Preact signals')
+})
+
+const ALIEN_ESM =
+    "const { signals } = await import('microtags/signals/alien')\n" +
+    "signals(await import('alien-signals'))\n"
+
+/** Run an ES module script; return what it prints. */
+function output (code:string):string {
+    return String(execFileSync(
+        process.execPath,
+        ['--input-type=module', '-e', code],
+        { cwd, stdio:'pipe' }
+    )).trim()
+}
+
+const printNames = (entry:string) => `const m = await import('${entry}')\n` +
+    'console.log(JSON.stringify(Object.keys(m).sort()))\n'
+
+// A page on alien-signals cannot take the default entry, which registers
+// Preact signals; `/generic` registers nothing and runs on the page's.
+test('a page on alien-signals uses the generic entry', t => {
+    t.ok(run(ALIEN_ESM + `await import('${PKG}')\n`),
+        'the default entry fails to load after alien-signals')
+
+    t.equal(run(ALIEN_ESM + `await import('${PKG}/generic')\n`), '',
+        'the ES module generic entry loads after alien-signals')
+
+    t.equal(run(
+        "import { createRequire } from 'node:module'\n" +
+        "const req = createRequire(process.cwd() + '/package.json')\n" +
+        "req('microtags/signals/alien').signals(req('alien-signals'))\n" +
+        `req('${PKG}/generic')\n`,
+        ['--no-experimental-require-module']
+    ), '', 'the CommonJS generic entry loads after alien-signals')
+
+    const names = output(printNames(PKG))
+    t.ok(JSON.parse(names).includes('MarkdownArea'),
+        'control: the default entry exports the element')
+    t.equal(output(ALIEN_ESM + printNames(`${PKG}/generic`)), names,
+        'the generic entry exports the same names')
+})
+
 // Prism core sets the global `Prism` when it is evaluated.
 test('the main entry loads no Prism code', t => {
     const probe = (entry:string, expected:string) => run(

@@ -2,6 +2,10 @@
 
 **Date:** 2026-07-28
 
+Amended by [ADR-029](ADR-029-preact-signals-engine-by-default.md):
+registration happens at the bottom of `src/element.ts`, which both
+entries re-export.
+
 ## Context
 
 `customElements.define()` throws if a tag name is already registered.

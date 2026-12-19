@@ -37,7 +37,7 @@ await build({
     bundle: true,
     format: 'cjs',
     platform: 'node',
-    external: ['microtags', 'prismjs'],
+    external: ['microtags', 'prismjs', '@preact/signals-core'],
     plugins: [cjsSiblings],
     outdir: 'dist',
     outExtension: { '.js': '.cjs' },

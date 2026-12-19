@@ -35,6 +35,7 @@
     "test:types": "tsc --noEmit --listFiles false -p tsconfig.json",
     "test:browser": "esbuild ./test/index.ts --bundle --loader:.css=text | node ./scripts/tapout.mjs -t 60000",
     "test:preact": "esbuild ./test/preact.ts --bundle --loader:.css=text | node ./scripts/tapout.mjs -t 60000",
+    "test:generic": "esbuild ./test/generic.ts --bundle --loader:.css=text | node ./scripts/tapout.mjs -t 60000",
     "test:tokenizer": "npx esbuild ./test/tokenizer.ts --bundle --format=cjs --platform=node --loader:.css=empty | node -",
     "test:live-preview": "npx esbuild ./test/live-preview.ts --bundle --format=cjs --platform=node --loader:.css=empty | node -",
     "test:ssr": "npx esbuild ./test/ssr.ts --bundle --format=cjs --platform=node --loader:.css=empty | node -",
@@ -43,7 +44,7 @@
     "test:hegel:node": "npm run build >/dev/null && esbuild ./test/hegel/node.ts --bundle --format=esm --platform=node --external:@hegeldev/hegel --loader:.css=empty | node --input-type=module -",
     "test:hegel:browser": "node ./test/hegel/build-browser.mjs ./test/hegel/browser.ts | node ./scripts/tapout.mjs -t 14400000",
     "test:hegel": "npm run test:hegel:node; n=$?; npm run test:hegel:browser && exit $n",
-    "test": "npm run test:types && npm run test:tokenizer && npm run test:live-preview && npm run test:history && npm run test:ssr && npm run test:dist && npm run test:browser && npm run test:preact",
+    "test": "npm run test:types && npm run test:tokenizer && npm run test:live-preview && npm run test:history && npm run test:ssr && npm run test:dist && npm run test:browser && npm run test:preact && npm run test:generic",
     "build-css": "lightningcss --nesting src/index.css -o dist/index.css",
     "build-css:min": "lightningcss --nesting --minify src/index.css -o dist/index.min.css",
     "build-cjs": "node ./scripts/build-cjs.mjs",
@@ -60,21 +61,24 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "marked": "^18.3.0",
+    "@preact/signals-core": "^1.15.0",
+    "marked": "~18.3.0",
     "microtags": "^0.1.12"
   },
   "devDependencies": {
     "@antithesishq/bombadil": "^0.8.1",
-    "@earendil-works/pi-coding-agent": "^1.6.0",
     "@hegeldev/hegel": "^0.6.6",
     "@nichoth/microtask": "^0.0.6",
     "@nichoth/review": "^0.0.7",
+    "@preact/signals": "^2.12.0",
     "@substrate-system/debug": "^0.9.60",
     "@substrate-system/dom": "^0.1.17",
     "@substrate-system/redeye": "^0.1.11",
     "@substrate-system/tapout": "^0.0.37",
     "@substrate-system/tapzero": "^0.10.18",
+    "@types/node": "^26.6.12",
     "@types/prismjs": "^1.26.6",
+    "alien-signals": "^3.2.1",
     "browserslist": "^4.28.1",
     "esbuild": "^0.28.2",
     "eslint": "^10.16.0",
@@ -100,6 +104,11 @@
     "prismjs": {
       "optional": true
     }
+  },
+  "overrides": {
+    "playwright": "1.65.2",
+    "playwright-core": "1.65.2",
+    "@playwright/test": "1.65.2"
   },
   "allowScripts": {
     "fsevents@2.3.3": true,

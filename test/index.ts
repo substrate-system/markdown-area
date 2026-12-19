@@ -1,4 +1,10 @@
 import {
+    nativeExec,
+    userEdit,
+    throwAfterNextCommand,
+} from './_page-exec.js'
+import './_early-default-host.js'
+import {
     test,
     GLOBAL_TEST_RUNNER,
     type Test,
@@ -21,26 +27,6 @@ declare global {
         testsFinished:boolean;
         testsFailed:boolean;
     }
-}
-
-// Taken before the first host wraps `execCommand`, so a command run with
-// it is a plain browser edit with a native `input` event, as a keystroke
-// is, and not a page's script edit.
-const nativeExec = Document.prototype.execCommand
-const userEdit = nativeExec.bind(document)
-
-// A page's own `execCommand` patch that throws after the command ran. It
-// must be installed before the first host, so the element wraps it.
-let throwAfterCommand = false
-const unpatchedExec = Document.prototype.execCommand
-Document.prototype.execCommand = function (
-    this:Document,
-    ...args:Parameters<Document['execCommand']>
-):boolean {
-    const result = unpatchedExec.apply(this, args)
-    if (!throwAfterCommand) return result
-    throwAfterCommand = false
-    throw new Error('page fault after the edit')
 }
 
 /** The host's children without the `<br>` that ends its last line. */
@@ -78,6 +64,23 @@ type MdArea = HTMLElement&{
         selectMode?:string,
     ):void;
 }
+
+// The default entry registers its engine before `define()` upgrades a
+// host already in the page. No engine is registered before the entry in
+// this bundle, so the host made by `_early-default-host` upgrades on the
+// entry's own engine or not at all.
+test('a host in the page before the default entry upgrades', async t => {
+    const el = await waitFor('#ix-early') as MdArea
+    t.equal(
+        el.getAttribute('contenteditable'),
+        'plaintext-only',
+        'the host is editable'
+    )
+    t.equal(el.value, 'early', 'the value comes from its children')
+    el.value = 'later'
+    t.equal(el.textContent, 'later', 'a value write shows in the host')
+    el.remove()
+})
 
 test('empty host upgrades to a usable markdown area', async t => {
     document.body.insertAdjacentHTML(
@@ -9703,7 +9706,7 @@ test('a command that throws after editing is still committed', async t => {
     const el = await scriptEditHost('0', 0, 1)
     const inputs = countInputs(el)
 
-    throwAfterCommand = true
+    throwAfterNextCommand()
     t.throws(
         () => document.execCommand('delete'),
         /page fault/,

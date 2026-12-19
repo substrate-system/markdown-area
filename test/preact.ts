@@ -10,6 +10,10 @@ import { waitFor } from '@substrate-system/dom'
 import { h, render, type ComponentChildren } from 'preact'
 import { useState } from 'preact/hooks'
 import htm from 'htm'
+import { signal } from '@preact/signals'
+import { define } from 'microtags/generic'
+import './_app-engine.js'
+import './_early-host.js'
 import '../src/index.js'
 
 const html = htm.bind(h)
@@ -66,6 +70,28 @@ function typeAtEnd (el:MdArea, text:string):void {
     el.setSelectionRange(el.value.length, el.value.length)
     document.execCommand('insertText', false, text)
 }
+
+test('a host in the page before the import upgrades', async t => {
+    const el = await waitFor('#pr-early') as MdArea
+    t.equal(el.value, 'early', 'its text should be the value')
+    t.equal(
+        el.getAttribute('contenteditable'),
+        'plaintext-only',
+        'the host should be set up as an editor'
+    )
+
+    typeAtEnd(el, '!')
+    t.equal(el.value, 'early!', 'typing should change the value')
+
+    el.setAttribute('required', '')
+    el.value = ''
+    t.ok(
+        (el as unknown as { validity:ValidityState }).validity.valueMissing,
+        'a required attribute should apply'
+    )
+
+    el.remove()
+})
 
 test('an empty markdown area rendered by Preact is editable',
     async t => {
@@ -425,4 +451,50 @@ test('conditionally rendering an area mounts and unmounts it',
         t.deepEqual(errors, [], 'no errors were thrown')
 
         unmount(root)
+    })
+
+test('an app component and the area share the app\'s engine',
+    async t => {
+        // The app's own signal, from `@preact/signals`, drives an effect
+        // in the app's component, which writes an attribute that the
+        // area follows with an effect of its own.
+        const locked = signal(false)
+        define('pr-lock-switch').setup(ctx => {
+            ctx.effect(() => {
+                const target = document.getElementById(
+                    ctx.host.getAttribute('for') ?? ''
+                )
+                target?.toggleAttribute('readonly', locked.value)
+            })
+        })
+
+        const el = document.createElement('markdown-area') as MdArea
+        el.id = 'pr-shared-engine'
+        document.body.appendChild(el)
+        await waitFor('#pr-shared-engine')
+
+        const lock = document.createElement('pr-lock-switch')
+        lock.id = 'pr-lock-switch'
+        lock.setAttribute('for', el.id)
+        document.body.appendChild(lock)
+        await waitFor('#pr-lock-switch')
+
+        t.equal(
+            el.getAttribute('contenteditable'),
+            'plaintext-only',
+            'the area should start editable'
+        )
+
+        locked.value = true
+        t.ok(el.hasAttribute('readonly'),
+            'the app signal should reach the component effect')
+        t.equal(el.getAttribute('contenteditable'), null,
+            'the area should stop being editable in the same task')
+
+        locked.value = false
+        t.equal(el.getAttribute('contenteditable'), 'plaintext-only',
+            'the area should be editable again')
+
+        lock.remove()
+        el.remove()
     })

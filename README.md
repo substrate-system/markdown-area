@@ -49,6 +49,8 @@ never outputs HTML.
   * [Underline-bold](#underline-bold)
 - [Server rendering](#server-rendering)
 - [Preact](#preact)
+- [Signals](#signals)
+  * [Another signal engine](#another-signal-engine)
 - [Code highlighting](#code-highlighting)
   * [The Prism adapter](#the-prism-adapter)
   * [Load ahead of time](#load-ahead-of-time)
@@ -621,6 +623,61 @@ or adds stray nodes to the editor.
 
 `readonly`, `disabled`, `required`, `placeholder`, `maxlength` and the
 other [attributes](#attributes) can be passed as props.
+
+## Signals
+
+The element is built on [microtags](https://github.com/nichoth/microtags),
+which runs a page on one **signal engine**. The default entry registers
+Preact signals (`@preact/signals-core`) as that engine before it
+defines the element, so a page needs nothing more:
+
+```js
+import '@substrate-system/markdown-area'
+```
+
+A Preact app that registers `@preact/signals` with microtags itself can
+import the default entry too. With one copy of `@preact/signals-core`
+installed, which npm's dedupe gives, microtags sees the same engine and
+nothing changes.
+
+### Another signal engine
+
+A page on alien-signals, or one that runs other components from the
+default `microtags` entry (it has alien-signals built in), cannot use
+the default entry: importing it throws
+`microtags: two signal engines`. Import `/generic` instead. It defines
+the same element, exports the same names, and registers no engine.
+
+Register the engine in a module of its own:
+
+```js
+// signals.js
+import * as alien from 'alien-signals'
+import { signals } from 'microtags/signals/alien'
+
+signals(alien)
+```
+
+Then import that module before the markdown area:
+
+```js
+// app.js
+import './signals.js'
+import '@substrate-system/markdown-area/generic'
+```
+
+Imports are hoisted, so the `signals()` call must be in a module that
+is imported first, not below the import in the same module. With no
+engine registered, `/generic` still imports, but each
+`<markdown-area>` fails to set up when it upgrades, with microtags'
+`no signal engine` error.
+
+In CommonJS, `require('@substrate-system/markdown-area/generic')` works
+the same way, after the engine is registered.
+
+The [pre-built files](#pre-built-files) have a generic entry too,
+`generic.min.js`. It shares chunks with `index.min.js`, so a page loads
+one of them, not both.
 
 ## Code highlighting
 
