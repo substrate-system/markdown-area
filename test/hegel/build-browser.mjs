@@ -15,6 +15,9 @@
  * own traps see their injected faults and cancel them. An error nothing
  * cancels still fails the run, as a page error.
  *
+ * The element is also embedded as the string `ELEMENT_BUNDLE`, for the
+ * suites that open fixture pages (`test/_fixture-page.ts`).
+ *
  * Pass `-t`: with it, tapout's console-silence auto-finish waits for 80%
  * of the timeout, so a long silent shrink does not end the run early.
  * Every entry still sets `window.testsFinished` when tapzero finishes.
@@ -22,6 +25,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import * as esbuild from 'esbuild'
+import { elementBundle } from '../_element-bundle.mjs'
 
 const WASM = 'libhegel-wasm32-unknown-unknown.wasm'
 const URL_EXPR = `new URL("./${WASM}", import.meta.url)`
@@ -88,6 +92,7 @@ const result = await esbuild.build({
     format: 'esm',
     platform: 'browser',
     target: 'es2022',
+    define: { ELEMENT_BUNDLE: JSON.stringify(await elementBundle()) },
     loader: { '.css': 'text' },
     plugins: [inlineHegelWasm],
     write: false,

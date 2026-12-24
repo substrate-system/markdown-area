@@ -518,55 +518,140 @@ interface Build {
 }
 
 const PKG = '@substrate-system/markdown-area'
-const { createRequire } = process.getBuiltinModule('node:module')
-const pkgRequire = createRequire(process.cwd() + '/package.json')
+const threads = process.getBuiltinModule('node:worker_threads')
 
 /** Every exports-map target this package publishes, per condition. */
-const ENTRIES = [
-    ['esm', '', 'import'], ['esm', '/live-preview', 'import'],
-    ['esm', '/tokenizer', 'import'], ['cjs', '', 'require'],
-    ['cjs', '/live-preview', 'require'], ['cjs', '/tokenizer', 'require'],
-    ['min-esm', '/min/index', 'import'],
-    ['min-esm', '/min/live-preview', 'import'],
-    ['min-esm', '/min/tokenizer', 'import'],
-    ['min-cjs', '/min/index', 'require'],
-    ['min-cjs', '/min/live-preview', 'require'],
-    ['min-cjs', '/min/tokenizer', 'require'],
+const BUILDS = [
+    ['esm', 'import', ['', '/live-preview', '/tokenizer']],
+    ['cjs', 'require', ['', '/live-preview', '/tokenizer']],
+    ['min-esm', 'import',
+        ['/min/index', '/min/live-preview', '/min/tokenizer']],
 ] as const
 
-const loaded = new Map<string, any>()
-const loadErrors:string[] = []
-for (const [, sub, how] of ENTRIES) {
-    const spec = PKG + sub
+/**
+ * Runs in a thread per build. A realm holds one signal engine, and the
+ * ESM, CommonJS and min builds each bring their own copy, as does this
+ * bundle's `src/`. So no two of them can load in one realm.
+ */
+const BUILD_THREAD = `
+const { workerData } = require('node:worker_threads')
+const { createRequire } = require('node:module')
+const { port, signal, how, specs, cwd } = workerData
+const pkgRequire = createRequire(cwd + '/package.json')
+let root, lp, tk
+// A text-preserving stub that marks what it highlighted.
+const stub = {
+    highlight: code => '<span class="token">' + lp.escapeHtml(code) +
+        '</span>',
+}
+const calls = {
+    async load () {
+        const errors = []
+        const loaded = []
+        for (const spec of specs) {
+            try {
+                loaded.push(how === 'import' ?
+                    await import(spec) :
+                    pkgRequire(spec))
+            } catch (err) {
+                loaded.push(undefined)
+                errors.push(how + ' ' + spec + ': ' +
+                    String(err && err.message).split('\\n')[0])
+            }
+        }
+        ;[root, lp, tk] = loaded
+        return { errors, count: loaded.filter(Boolean).length }
+    },
+    renderPreview: v => lp.renderPreview(v),
+    tokenize: v => tk.tokenize(v),
+    render: v => root.MarkdownArea.render({}, { children: v }),
+    useHighlighter: on => lp.useHighlighter(on ? stub : null),
+    rootUseHighlighter: on => root.useHighlighter(on ? stub : null),
+}
+port.on('message', async ([name, arg]) => {
+    let reply
     try {
-        loaded.set(`${how} ${sub}`, how === 'import' ?
-            await import(spec) :
-            pkgRequire(spec))
+        reply = { value: await calls[name](arg) }
     } catch (err) {
-        loadErrors.push(`${how} ${spec}: ${(err as Error).message
-            .split('\n')[0]}`)
+        reply = { error: String(err && err.message) }
+    }
+    port.postMessage(reply)
+    Atomics.store(signal, 0, 1)
+    Atomics.notify(signal, 0)
+})
+`
+
+/** How long a build's thread may take to answer one call. */
+const ANSWER_MS = 60_000
+
+/**
+ * Start a build's thread. The function returned calls into it and
+ * blocks for the answer, so the properties stay synchronous.
+ */
+function buildThread (
+    label:string,
+    how:string,
+    specs:readonly string[]
+):(name:string, arg?:unknown) => any {
+    const { port1, port2 } = new threads.MessageChannel()
+    const signal = new Int32Array(new SharedArrayBuffer(4))
+    const worker = new threads.Worker(BUILD_THREAD, {
+        eval:true,
+        // Not this process's `--input-type=module`: the source is
+        // CommonJS.
+        execArgv:[],
+        workerData:{
+            port:port2,
+            signal,
+            how,
+            specs:specs.map(sub => PKG + sub),
+            cwd:process.cwd(),
+        },
+        transferList:[port2],
+    })
+    worker.unref()
+
+    return (name, arg) => {
+        Atomics.store(signal, 0, 0)
+        port1.postMessage([name, arg])
+        if (Atomics.wait(signal, 0, 0, ANSWER_MS) === 'timed-out') {
+            throw new Error(`no answer from the ${label} build`)
+        }
+        const reply = threads.receiveMessageOnPort(port1).message
+        if ('error' in reply) throw new Error(`${label}: ${reply.error}`)
+        return reply.value
     }
 }
 
+const loadErrors:string[] = []
 const builds:Build[] = []
-for (const label of ['esm', 'cjs', 'min-esm', 'min-cjs']) {
-    const how = label.endsWith('cjs') ? 'require' : 'import'
-    const pre = label.startsWith('min') ? '/min' : ''
-    const root = loaded.get(`${how} ${pre ? '/min/index' : ''}`)
-    const lp = loaded.get(`${how} ${pre}/live-preview`)
-    const tk = loaded.get(`${how} ${pre}/tokenizer`)
-    if (!root || !lp || !tk) continue
+let loadedCount = 0
+for (const [label, how, specs] of BUILDS) {
+    const call = buildThread(label, how, specs)
+    const { errors, count } = call('load')
+    loadErrors.push(...errors)
+    loadedCount += count
+    if (count < specs.length) continue
     builds.push({
         label,
-        renderPreview:lp.renderPreview,
-        tokenize:tk.tokenize,
-        useHighlighter:lp.useHighlighter,
-        rootUseHighlighter:root.useHighlighter,
-        render:(props, opts) => root.MarkdownArea.render(props, opts),
+        renderPreview:v => call('renderPreview', v),
+        tokenize:v => call('tokenize', v),
+        useHighlighter:h => call('useHighlighter', h !== null),
+        rootUseHighlighter:h => call('rootUseHighlighter', h !== null),
+        render:(_props, opts) => call('render', opts.children),
     })
 }
 
-const distBuilt = loaded.size > 0
+const distBuilt = loadedCount > 0
+
+/** The builds, all of them: a property over none would pass. */
+function everyBuild ():Build[] {
+    assert(
+        builds.length === BUILDS.length,
+        'a published build did not load: ' + loadErrors.join('; ')
+    )
+    return builds
+}
 
 // A skip is reported with a TAP `# SKIP` directive, not as a pass.
 if (!distBuilt) {
@@ -589,7 +674,7 @@ if (!distBuilt) {
         'dist-cjs-esm-render-equivalence: published builds agree',
         tc => {
             const v = tc.draw(childrenValue, 'value')
-            const [first, ...rest] = builds
+            const [first, ...rest] = everyBuild()
             const want = {
                 html:first.renderPreview(v),
                 tokens:JSON.stringify(first.tokenize(v)),
@@ -639,7 +724,7 @@ if (!distBuilt) {
                 const html = renderPreview(v)
                 const tokens = JSON.stringify(tokenize(v))
                 const ssr = MarkdownArea.render({}, { children:v })
-                for (const b of builds) {
+                for (const b of everyBuild()) {
                     assertEqual(b.renderPreview(v), html,
                     `${b.label} renderPreview vs src`)
                     assertEqual(JSON.stringify(b.tokenize(v)), tokens,
@@ -651,7 +736,11 @@ if (!distBuilt) {
         )
     }
 
-    /** A text-preserving stub that marks what it highlighted. */
+    /**
+     * A text-preserving stub that marks what it highlighted. A function
+     * cannot cross to a build's thread, so the thread installs its own
+     * copy when it is passed this one.
+     */
     const stub:Highlighter = {
         highlight:code => `<span class="token">${escapeHtml(code)}</span>`,
     }
@@ -670,7 +759,7 @@ if (!distBuilt) {
         tc => {
             const v = tc.draw(gs.oneOf(fencedDoc, anyValue), 'value')
             const split:string[] = []
-            for (const b of builds) {
+            for (const b of everyBuild()) {
                 b.rootUseHighlighter(stub)
                 try {
                     const inner = b.render({}, { children:v })

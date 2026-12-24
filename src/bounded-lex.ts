@@ -16,7 +16,8 @@ export function lex (source:string):ReturnType<typeof Lexer.lex> {
     const tokenizer = new BoundedTokenizer(
         source.includes('@'),
         // A setext underline line, in any container, ends like this.
-        /[=-][ \t]*$/m.test(source)
+        // marked trims the end of a list item, no-break spaces included.
+        /[=-][^\S\n]*$/m.test(source)
     )
     return Lexer.lex(source, { gfm:true, tokenizer })
 }
@@ -207,12 +208,44 @@ class BoundedTokenizer extends Tokenizer {
         // At the top level marked takes a paragraph whole. Checking the
         // text there would itself read the rest of the value per block.
         if (this.lexer.state.top) return super.lheading(src)
-        if (!this.hasUnderline) return undefined
+        if (!this.underlineAhead(src)) return undefined
+
+        return super.lheading(src)
+    }
+
+    /**
+     * In a list item marked takes one text line per pass and adds it to
+     * the token of the line before, which reads that token's whole text
+     * (`endsWith` on a string built by `+=`). So a run of lines that can
+     * only be text is taken at once.
+     */
+    text (src:string) {
+        const token = super.text(src)
+        if (!token || this.lexer.state.top) return token
+        // A setext heading can start on any line above its underline.
+        if (this.underlineAhead(src)) return token
+
+        const end = this.textLinesEnd(src, token.raw.length)
+        if (end > token.raw.length) {
+            // What marked's own merge of each line would add.
+            const lines = src.slice(token.raw.length, end)
+            token.raw += lines
+            token.text += lines
+            const queued = this.lexer.inlineQueue.at(-1)
+            if (queued) queued.src = token.text
+        }
+
+        return token
+    }
+
+    /** Whether a setext underline line comes later in `src`. */
+    private underlineAhead (src:string):boolean {
+        if (!this.hasUnderline) return false
 
         // Successive lines pass successive suffixes of the same text.
         // `===` on a slice is far quicker than `endsWith` in V8.
         if (this.underline.text.slice(-src.length) !== src) {
-            const pattern = /\n {0,3}(?:=+|-+) *(?=\n|$)/g
+            const pattern = /\n {0,3}(?:=+|-+)[ \t]*(?=\n|$)/g
             let fromEnd = 0
             while (pattern.exec(src)) {
                 fromEnd = src.length - pattern.lastIndex + 1
@@ -221,8 +254,37 @@ class BoundedTokenizer extends Tokenizer {
         }
 
         const { fromEnd } = this.underline
-        if (fromEnd === 0 || src.length < fromEnd) return undefined
+        return fromEnd !== 0 && src.length >= fromEnd
+    }
 
-        return super.lheading(src)
+    /**
+     * Where the text lines that follow offset `from` (a line end) stop:
+     * each one is a line no block rule of marked's can start on, which
+     * marked's text rule would take alone. Every rule but `text` returns
+     * nothing where its pattern does not match, so the patterns decide.
+     */
+    private textLinesEnd (src:string, from:number):number {
+        const { block, other } = this.rules
+        const starts = [
+            block.newline, block.code, block.fences, block.heading,
+            block.hr, block.blockquote, block.list, block.html, block.def,
+            block.table,
+        ]
+        let end = from
+
+        while (src[end] === '\n' && end + 1 < src.length) {
+            const rest = src.slice(end + 1)
+            if (starts.some(rule => rule.test(rest))) break
+            const newline = src.indexOf('\n', end + 1)
+            const lineEnd = newline < 0 ? src.length : newline
+            // marked's text rule takes indented lines with the line above
+            // them, and strips their indent.
+            if (other.textIndentedContinuation.test(src.slice(lineEnd))) {
+                break
+            }
+            end = lineEnd
+        }
+
+        return end
     }
 }

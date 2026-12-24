@@ -1,4 +1,3 @@
-import { renderHost, renderParts } from 'microtags/render-support'
 import { define } from 'microtags/generic'
 import type {
     MicrotagElementClass,
@@ -6,7 +5,6 @@ import type {
     StaticRenderPartsFn,
 } from 'microtags/generic'
 import {
-    renderPreview,
     renderSegments,
     rerenderSegments,
     useHighlighter,
@@ -18,13 +16,30 @@ import {
     restoreCaret,
     keepCaret,
     keepLineEnd,
+    lineEnd,
+    isText,
     type CaretState,
 } from './selection.js'
 import {
     cacheFenceBlocks, inFencedCode, localWindow,
 } from './tokenizer.js'
 import { listEnter } from './list-enter.js'
-import { patchHost, watchEdits, type Rendered } from './patch.js'
+import {
+    formatFor,
+    type FormatCommand,
+    type Formatted,
+} from './format.js'
+import {
+    markupAllowed,
+    patchHost,
+    watchEdits,
+    type Rendered,
+} from './patch.js'
+import {
+    normalizeAndTrim,
+    normalizeNewlines,
+    TRIMMED_MARK,
+} from './default-text.js'
 import { UndoHistory } from './history.js'
 import { onScriptEdit, routeScriptEdits } from './script-edit.js'
 
@@ -57,6 +72,14 @@ const SYNC_ATTRIBUTES = [
 
 const SELECT_MODES:readonly string[] = ['select', 'start', 'end', 'preserve']
 
+// The key pressed with Ctrl or Cmd, in lower case.
+const SHORTCUTS = new Map<string, FormatCommand>([
+    ['b', 'bold'],
+    ['i', 'italic'],
+    ['u', 'underline'],
+    ['k', 'link'],
+])
+
 const asWritten = (raw:string|null) => raw
 
 // Takes the values of props an effect reads only to follow them.
@@ -69,7 +92,7 @@ function track (...values:unknown[]):unknown[] {
 // so the prototype accessors hold a value until it runs again.
 const HOST_MEMBERS = [
     'selectionStart', 'selectionEnd', 'setRangeText', 'setSelectionRange',
-    'select', 'value', 'defaultValue', 'name', 'form', 'labels',
+    'select', 'format', 'value', 'defaultValue', 'name', 'form', 'labels',
     'validity', 'checkValidity', 'reportValidity', 'setCustomValidity',
 ] as const
 
@@ -154,14 +177,18 @@ function runSetup<C extends SetupContext> (
     attempt()
 }
 
-// First child of server markup whose text starts with a newline: the
-// render already dropped the markup's one, so this one is content.
-const TRIMMED_MARK = 'md-trimmed'
+type HostClass = MicrotagElementClass<Record<never, never>>
+
+// microtags types every class with the render statics. This one has none
+// until `render-statics.ts` adds them. `Omit` drops the constructor.
+type ElementClass = Omit<HostClass, 'render'|'renderParts'>&{
+    new ():InstanceType<HostClass>;
+}
 
 // No `.render()` here: microtags would call it in the browser for a host
 // whose markup is blank, and replace a whitespace-only default with the
-// output (ADR-010). The `render` statics are added below.
-const MarkdownAreaHost = define('markdown-area')
+// output (ADR-010). `render-statics.ts` adds the `render` statics.
+export const MarkdownArea = define('markdown-area')
     .withProps(p => ({
         // Presence attributes are booleans. The lengths stay strings:
         // each new one counts.
@@ -314,13 +341,31 @@ const MarkdownAreaHost = define('markdown-area')
                 fences:cacheFenceBlocks(value, segments),
             }
             const touched = edits.touched(host.textContent === value)
-            patchHost(host, rendered, next, touched)
+            if (markupAllowed()) patchHost(host, rendered, next, touched)
+            else showPlain(value)
             keepLineEnd(host)
             edits.forget()
             rendered = next
             shownText = value
             committed = host.textContent ?? ''
             syncEmpty()
+        }
+
+        // Part of `applyPreview`, for a page that refused the markup
+        // policy: the host's text, with no markup parsed. It leaves out
+        // the line end, which `applyPreview` puts back.
+        function showPlain (value:string):void {
+            const end = lineEnd(host)
+            // Every child, not only elements: an XML document can hold a
+            // CDATA section, which the selection offsets do not count.
+            const plain = [...host.childNodes]
+                .every(child => child === end || isText(child))
+            if (plain && host.textContent === value) return
+
+            const caret = saveCaret(host)
+            const doc = host.ownerDocument
+            host.replaceChildren(...(value ? [doc.createTextNode(value)] : []))
+            if (caret) keepCaret(host, caret)
         }
 
         // The line end `<br>` keeps an empty host from matching
@@ -1072,9 +1117,17 @@ const MarkdownAreaHost = define('markdown-area')
                 const rest = before.slice(0, from) + before.slice(to)
                 const at = insertionPoint(rest, from, inserted)
                 const value = rest.slice(0, at) + inserted + rest.slice(at)
+                // Chromium's textarea: an insert of no text that deletes
+                // up to the end of the value leaves the caret before a
+                // final newline, not on the empty last line.
+                const beforeLineEnd = command === 'insertText' &&
+                    inserted === '' && from !== to &&
+                    at === value.length && value.endsWith('\n')
+                const caret = at + inserted.length - (beforeLineEnd ? 1 : 0)
                 if ((host.textContent ?? '') !== value) {
-                    const caret = at + inserted.length
                     applyPreview(value)
+                    restoreCaret(host, { start:caret, end:caret })
+                } else if (beforeLineEnd) {
                     restoreCaret(host, { start:caret, end:caret })
                 }
             }
@@ -1190,101 +1243,29 @@ const MarkdownAreaHost = define('markdown-area')
             emitInput()
         }
 
-        function applyFormatting (
-            val:string,
-            s:number,
-            e:number,
-            marker:string,
-        ):{
-            value:string;
-            selStart:number;
-            selEnd:number;
-        } {
-            const ml = marker.length
-            const before = val.slice(
-                Math.max(0, s - ml), s
-            )
-            const after = val.slice(e, e + ml)
-
-            if (
-                before === marker &&
-                after === marker
-            ) {
-                const newVal =
-                    val.slice(0, s - ml) +
-                    val.slice(s, e) +
-                    val.slice(e + ml)
-                return {
-                    value:newVal,
-                    selStart:s - ml,
-                    selEnd:e - ml,
-                }
-            }
-
-            const selected = val.slice(s, e)
-            const newVal =
-                val.slice(0, s) +
-                marker + selected + marker +
-                val.slice(e)
-            if (s === e) {
-                return {
-                    value:newVal,
-                    selStart:s + ml,
-                    selEnd:s + ml,
-                }
-            }
-            return {
-                value:newVal,
-                selStart:s + ml,
-                selEnd:e + ml,
-            }
-        }
-
-        function applyLinkFormat (
-            val:string,
-            s:number,
-            e:number,
-        ):{
-            value:string;
-            selStart:number;
-            selEnd:number;
-        } {
-            const selected = val.slice(s, e)
-            const linked =
-                '[' + selected + '](url)'
-            const newVal =
-                val.slice(0, s) + linked + val.slice(e)
-            const urlStart = s + selected.length + 3
-            const urlEnd = urlStart + 3
-            return {
-                value:newVal,
-                selStart:urlStart,
-                selEnd:urlEnd,
-            }
-        }
-
+        /**
+         * Commit a format as a user edit; false if it changes nothing or
+         * does not fit.
+         */
         function executeFormat (
-            result:{
-                value:string;
-                selStart:number;
-                selEnd:number;
-            },
+            result:Formatted,
             prior:{ start:number; end:number },
-        ):void {
+        ):boolean {
+            const text = host.textContent ?? ''
+            if (result.value === text) return false
             const max = getMaxlength()
             // An unwrap only shrinks, so it applies over the limit too.
-            const length = (host.textContent ?? '').length
+            const length = text.length
             if (max >= 0 && result.value.length > Math.max(max, length)) {
-                return
+                return false
             }
 
+            // Before the write: the `focus` listener takes the text it
+            // finds as the one that `change` compares with.
+            if (!hasFocus()) host.focus()
             lastHostText = result.value
             applyPreview(result.value)
-            restoreCaret(host, {
-                start:result.selStart,
-                end:result.selEnd,
-            })
-            rememberSelection()
+            setSelection({ start:result.selStart, end:result.selEnd })
             syncFormValue()
             updateValidity()
 
@@ -1295,7 +1276,33 @@ const MarkdownAreaHost = define('markdown-area')
             }, 'other', prior)
 
             emitInput()
+            return true
         }
+
+        /**
+         * Apply a command to the host's own selection, which it keeps
+         * while another control has focus. The shortcuts and `format()`
+         * both come here, so they cannot differ (ADR-030).
+         */
+        function runFormat (command:FormatCommand):boolean {
+            const format = formatFor(command)
+            if (!format) {
+                throw new TypeError(
+                    `format: '${String(command)}' is not a format command.`
+                )
+            }
+            if (isDisabled || isReadonly() || composing) return false
+            adoptBeforeUse()
+            const sel = getSelection()
+            const value = host.textContent ?? ''
+            return executeFormat(format(value, sel.start, sel.end), sel)
+        }
+
+        Object.defineProperty(host, 'format', {
+            value:runFormat,
+            configurable:true,
+            writable:true,
+        })
 
         host.addEventListener('keydown', (e:KeyboardEvent) => {
             // A listener that ran first (a capture-phase autocomplete,
@@ -1377,67 +1384,10 @@ const MarkdownAreaHost = define('markdown-area')
                 return
             }
 
-            if (
-                mod &&
-                !isDisabled &&
-                !isReadonly() &&
-                (e.key === 'b' || e.key === 'B')
-            ) {
+            const command = mod && SHORTCUTS.get(e.key.toLowerCase())
+            if (command && !isDisabled && !isReadonly()) {
                 e.preventDefault()
-                const sel = getSelection()
-                const val = host.textContent ?? ''
-                const result = applyFormatting(
-                    val, sel.start, sel.end, '**'
-                )
-                executeFormat(result, sel)
-                return
-            }
-
-            if (
-                mod &&
-                !isDisabled &&
-                !isReadonly() &&
-                (e.key === 'i' || e.key === 'I')
-            ) {
-                e.preventDefault()
-                const sel = getSelection()
-                const val = host.textContent ?? ''
-                const result = applyFormatting(
-                    val, sel.start, sel.end, '*'
-                )
-                executeFormat(result, sel)
-                return
-            }
-
-            if (
-                mod &&
-                !isDisabled &&
-                !isReadonly() &&
-                (e.key === 'u' || e.key === 'U')
-            ) {
-                e.preventDefault()
-                const sel = getSelection()
-                const val = host.textContent ?? ''
-                const result = applyFormatting(
-                    val, sel.start, sel.end, '__'
-                )
-                executeFormat(result, sel)
-                return
-            }
-
-            if (
-                mod &&
-                !isDisabled &&
-                !isReadonly() &&
-                (e.key === 'k' || e.key === 'K')
-            ) {
-                e.preventDefault()
-                const sel = getSelection()
-                const val = host.textContent ?? ''
-                const result = applyLinkFormat(
-                    val, sel.start, sel.end
-                )
-                executeFormat(result, sel)
+                runFormat(command)
                 return
             }
 
@@ -1626,45 +1576,13 @@ const MarkdownAreaHost = define('markdown-area')
         complete = true
     // The props only drive setup. Typed with them, `render` would
     // require a value for each.
-    })) as unknown as MicrotagElementClass<Record<never, never>>
+    })) as unknown as ElementClass
 
 // The accessors microtags adds for its props would make a framework set
 // a property where it should write the attribute.
 for (const name of SYNC_ATTRIBUTES) {
-    Reflect.deleteProperty(MarkdownAreaHost.prototype, name)
+    Reflect.deleteProperty(MarkdownArea.prototype, name)
 }
-
-const renderRecord:Parameters<typeof renderHost>[0] = {
-    t:'markdown-area',
-    m:{},
-    r:{},
-    f:({ children }) => {
-        if (!children) return ''
-        const value = normalizeAndTrim(children)
-        const mark = value.startsWith('\n') ? `<!--${TRIMMED_MARK}-->` : ''
-        // The parser drops a raw U+0000 from text but reads `&#0;` as
-        // U+FFFD, as a <textarea> reads a raw one (ADR-028).
-        return mark + renderPreview(value).replace(/\0/g, '&#0;')
-    },
-}
-
-export const MarkdownArea = Object.assign(MarkdownAreaHost, {
-    render:((props, options) => {
-        return renderHost(renderRecord, props, options)
-    }) as StaticRenderFn<Record<never, never>>,
-    renderParts:((props, options) => {
-        return renderParts(renderRecord, props, options)
-    }) as StaticRenderPartsFn<Record<never, never>>,
-})
-
-// microtags reads `this.constructor.renderParts` as a host connects, and
-// would fill a blank one with it. Give hosts a constructor without one.
-Object.defineProperty(MarkdownArea.prototype, 'constructor', {
-    // `HTMLElement` in the browser; Node has no such global
-    value:Object.getPrototypeOf(MarkdownAreaHost),
-    configurable:true,
-    writable:true,
-})
 
 /**
  * Setup defines `value` and `defaultValue` on each host, but only when
@@ -1717,6 +1635,7 @@ function takeEarlyProps (host:HTMLElement):EarlyProps {
 }
 
 export type {
+    FormatCommand,
     Highlighter,
     StaticRenderFn,
     StaticRenderPartsFn,
@@ -1744,6 +1663,12 @@ export interface MarkdownAreaElement extends HTMLElement {
         end:number,
         selectionMode?:SelectionMode,
     ):void;
+    /**
+     * Apply a formatting command to the selection as a user edit: one
+     * undo step and one `input` event. Returns whether the value
+     * changed.
+     */
+    format(command:FormatCommand):boolean;
     checkValidity():boolean;
     reportValidity():boolean;
     setCustomValidity(message:string):void;
@@ -1753,10 +1678,6 @@ declare global {
     interface HTMLElementTagNameMap {
         'markdown-area':MarkdownAreaElement
     }
-}
-
-function normalizeNewlines (value:string):string {
-    return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
 }
 
 /**
@@ -1787,12 +1708,30 @@ function limitEdit (
     if (prior) {
         const rest = prev.slice(0, characterEnd(prev, prior.start)) +
             prev.slice(characterEnd(prev, prior.end))
-        const at = caret - (next.length - rest.length)
+        const length = next.length - rest.length
+        const at = caret - length
         if (
             at >= 0 && at <= caret &&
             next === rest.slice(0, at) + next.slice(at, caret) + rest.slice(at)
         ) {
             return cutInserted(next, at, caret, max)
+        }
+        // Text put in front of a combining mark or an emoji modifier
+        // joins it into one character, and the caret ends after that
+        // character. The text is then at the start of the selection,
+        // and the caret stays after the character the kept text joins.
+        const from = characterEnd(prev, prior.start)
+        const to = from + length
+        if (
+            length > 0 &&
+            next === rest.slice(0, from) + next.slice(from, to) +
+                rest.slice(from)
+        ) {
+            const cut = cutInserted(next, from, to, max)
+            return {
+                value:cut.value,
+                caret:characterEnd(cut.value, cut.caret),
+            }
         }
     }
 
@@ -1907,10 +1846,6 @@ function parseLength (attr:string|null):number {
     if (!match) return -1
     const n = Number(match[2])
     return match[1] === '-' && n !== 0 ? -1 : n
-}
-
-function normalizeAndTrim (value:string):string {
-    return normalizeNewlines(value).replace(/^\n/, '')
 }
 
 function trimmedMark (host:HTMLElement):Comment|null {

@@ -46,6 +46,12 @@ _Avoid_: delimiter, syntax character, punctuation.
 which receives the token's formatting.
 _Avoid_: content, inner text.
 
+**Format command** -- A named change to the Markdown around the
+selection, such as `bold` or `link`, given by a keyboard shortcut or by
+`format()`. It counts as a user edit. See
+[ADR-030](adr/ADR-030-format-command-api.md).
+_Avoid_: action, toolbar command, style.
+
 **Code highlighting** -- Coloring the token text of a fenced code block
 by the language named in its opening fence. It applies only to that
 token text, never to fence lines, inline code or indented code. It is
@@ -83,7 +89,7 @@ _Avoid_: HTML token, hidden text.
 ## Component internals
 
 **`MarkdownArea`** -- The class returned by the microtags builder
-chain's `setup()` call, exported from `src/index.ts`. It is not a
+chain's `setup()` call, exported from every entry. It is not a
 hand-written class -- the builder produces it.
 
 **Setup** -- The `setup(ctx => { ... })` step of the builder chain,
@@ -105,8 +111,28 @@ so an empty host renders in the browser. See
 **Server render** -- `MarkdownArea.render(props, options)`, a static
 method on the class returned by `setup()`. It returns the full host
 markup as an HTML string, suitable for embedding in a server response.
-Requires `import 'microtags/render-support'` before first use in Node.
-See [ADR-011](adr/ADR-011-server-rendering.md).
+It needs no other import. See
+[ADR-011](adr/ADR-011-server-rendering.md) and
+[ADR-031](adr/ADR-031-server-client-hydrate-builds.md).
+
+**Server build** -- The files an entry (the default one or `/generic`)
+resolves to in Node and Workers, and wherever no more specific export
+condition applies. It has the server render. See
+[ADR-031](adr/ADR-031-server-client-hydrate-builds.md).
+_Avoid_: Node build, SSR bundle.
+
+**Client build** -- The files an entry resolves to under the `browser`
+export condition. It works for an empty host and a server-rendered one,
+and has the server render too. See
+[ADR-031](adr/ADR-031-server-client-hydrate-builds.md).
+_Avoid_: browser bundle, frontend build.
+
+**Hydrate build** -- The files an entry resolves to under the custom
+`hydrate` export condition, which a page opts into. It has no server
+render, for a page whose markup comes from the server. An empty host
+still works. See
+[ADR-031](adr/ADR-031-server-client-hydrate-builds.md).
+_Avoid_: stripped build, slim build.
 
 **Segment** -- One top-level block of the `marked` lexer's output
 (a blank-line run is a block too), with its range in the value, its

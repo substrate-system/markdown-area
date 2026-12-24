@@ -13,6 +13,7 @@ import { waitFor } from '@substrate-system/dom'
 import {
     MarkdownArea,
     useHighlighter,
+    type FormatCommand,
     type Highlighter,
 } from '../src/index.js'
 import { UndoHistory } from '../src/history.js'
@@ -63,6 +64,7 @@ type MdArea = HTMLElement&{
         end?:number,
         selectMode?:string,
     ):void;
+    format(command:FormatCommand):boolean;
 }
 
 // The default entry registers its engine before `define()` upgrades a
@@ -3265,6 +3267,15 @@ const LIMITED_EDITS:[number, string, number, number, string, string?][] = [
     [2, 'abcd', 1, 3, 'insertText', 'x'],
     // A surrogate pair is not split.
     [3, 'aa', 2, 2, 'insertText', '\u{1F600}'],
+    // Text typed in front of a modifier or combining mark joins it, and
+    // the caret ends after both. Only the typed text is cut.
+    [0, '\u{1F3FB}\n\n', 0, 0, 'insertText', '#'],
+    [4, '\u{1F3FB}\n\n', 0, 0, 'insertText', '#'],
+    [5, '\u{1F3FB}\n\n', 0, 0, 'insertText', '#'],
+    [2, '\u0301ab', 0, 0, 'insertText', 'e'],
+    [3, 'a\u0301', 1, 1, 'insertText', 'xy'],
+    [3, '\u{1F3FB}', 0, 0, 'insertText', 'ab'],
+    [2, 'ab\u0301', 0, 2, 'insertText', 'xyz'],
 ]
 
 // Text typed over a selection all counts, even where it repeats the
@@ -9568,6 +9579,43 @@ test('execCommand inserts where a textarea does when it joins halves',
         }
     })
 
+// [value, start, end]. Chromium's textarea leaves the caret before a final
+// newline, not on the empty last line, after an insert of no text.
+const EMPTY_INSERTS:[string, number, number][] = [
+    ['\na', 1, 2],
+    ['b\na', 2, 3],
+    ['\n\n', 1, 2],
+    ['a\nbc', 2, 4],
+    ['a\n\nb', 3, 4],
+    ['x\na\n', 2, 3],
+    ['\n a', 2, 3],
+    ['a\n', 0, 1],
+    ['ab', 1, 2],
+    ['\na', 0, 2],
+    // With nothing selected the caret stays.
+    ['a\n', 2, 2],
+    ['\na', 1, 1],
+]
+
+test('execCommand insertText of no text leaves the caret as a textarea does',
+    async t => {
+        for (const [value, start, end] of EMPTY_INSERTS) {
+            const want = textareaEdit(1000, { value, start, end },
+                'insertText', '')
+            const el = await scriptEditHost(value, start, end)
+            const name = JSON.stringify([value, start, end])
+
+            document.execCommand('insertText', false, '')
+
+            t.equal(el.value, want.value, `${name}: value`)
+            selectionIs(t, el, want.start, want.end, `${name}: caret`)
+            el.dispatchEvent(undoKey())
+            t.equal(el.value, value, `${name}: undo gives the value`)
+            selectionIs(t, el, start, end, `${name}: undo selection`)
+            el.remove()
+        }
+    })
+
 test('execCommand on another element is left alone', async t => {
     document.body.insertAdjacentHTML(
         'beforeend',
@@ -11206,3 +11254,644 @@ test('a highlighter that changes its code leaves the value intact',
         useHighlighter(null)
         el.remove()
     })
+
+// -- format(): the shortcuts' commands as a method --
+
+test('format() toggles the inline markers', async t => {
+    const cases:[FormatCommand, string, number][] = [
+        ['bold', 'a **b c** d', 4],
+        ['italic', 'a *b c* d', 3],
+        ['underline', 'a __b c__ d', 4],
+        ['code', 'a `b c` d', 3],
+    ]
+    for (const [command, wrapped, start] of cases) {
+        const el = await scriptEditHost('a b c d', 2, 5)
+        t.equal(el.format(command), true, `${command} reports a change`)
+        t.equal(el.value, wrapped, `${command} wraps`)
+        selectionIs(t, el, start, start + 3, 'covers the wrapped text')
+
+        t.equal(el.format(command), true, `${command} again reports a change`)
+        t.equal(el.value, 'a b c d', `${command} again unwraps`)
+        selectionIs(t, el, 2, 5, 'still covers the text')
+        el.remove()
+    }
+})
+
+test('format("code") with an empty selection adds a backtick pair',
+    async t => {
+        const el = await scriptEditHost('one\ntwo', 4, 4)
+        t.equal(el.format('code'), true, 'reports a change')
+        t.equal(el.value, 'one\n``two', 'a pair at the caret')
+        selectionIs(t, el, 5, 5, 'is a caret between them')
+        el.format('code')
+        t.equal(el.value, 'one\ntwo', 'again removes the pair')
+        selectionIs(t, el, 4, 4, 'is the caret from before')
+        el.remove()
+    })
+
+test('format("code") across lines wraps them in a fenced block', async t => {
+    // [value, start, end, result, start, end]
+    const cases:[string, number, number, string, number, number][] = [
+        // Part of each line: the whole lines are fenced.
+        ['a\none\ntwo\nb', 3, 7, 'a\n```\none\ntwo\n```\nb', 6, 13],
+        ['one\ntwo', 0, 7, '```\none\ntwo\n```', 4, 11],
+        // The line after a selected newline is not selected.
+        ['one\ntwo', 0, 4, '```\none\n```\ntwo', 4, 8],
+        // The fence is longer than one in the code.
+        ['x\n```\ny', 0, 7, '````\nx\n```\ny\n````', 5, 12],
+    ]
+    for (const [value, start, end, result, from, to] of cases) {
+        const el = await scriptEditHost(value, start, end)
+        t.equal(el.format('code'), true, 'reports a change')
+        t.equal(el.value, result, `fences ${JSON.stringify(value)}`)
+        selectionIs(t, el, from, to, 'covers the code')
+        el.remove()
+    }
+})
+
+test('format("code") on a fenced block removes its fences', async t => {
+    // [value, start, end, result, start, end]
+    const cases:[string, number, number, string, number, number][] = [
+        ['a\n```\none\ntwo\n```\nb', 2, 17, 'a\none\ntwo\nb', 2, 9],
+        // With the newline after the block.
+        ['```js\none\n```\nb', 0, 14, 'one\nb', 0, 4],
+        ['~~~\none\n~~~', 0, 11, 'one', 0, 3],
+        ['```\n```', 0, 7, '', 0, 0],
+        // All the code, which ends in a blank line.
+        ['```\na\n\n```', 4, 6, 'a\n', 0, 2],
+        ['```\na\n\n```\nb', 4, 6, 'a\n\nb', 0, 2],
+        ['```\na\n\n\n```\nb', 4, 7, 'a\n\n\nb', 0, 3],
+        // With the newline before the closing fence.
+        ['```\na\n\n```\nb', 4, 7, 'a\n\nb', 0, 3],
+        // In a list item.
+        ['- a\n  ```\n  x\n  ```', 4, 19, '- a\n  x', 4, 7],
+    ]
+    for (const [value, start, end, result, from, to] of cases) {
+        const el = await scriptEditHost(value, start, end)
+        t.equal(el.format('code'), true, 'reports a change')
+        t.equal(el.value, result, `unfences ${JSON.stringify(value)}`)
+        selectionIs(t, el, from, to, 'covers the code')
+        el.remove()
+    }
+})
+
+test('format("code") twice across lines restores the value', async t => {
+    const cases:[string, number, number][] = [
+        ['a\none\ntwo\nb', 2, 9],
+        ['one\ntwo', 0, 4],
+        ['one\n\ntwo\n', 0, 9],
+        ['x\n```\ny', 0, 7],
+    ]
+    for (const [value, start, end] of cases) {
+        const el = await scriptEditHost(value, start, end)
+        el.format('code')
+        el.format('code')
+        t.equal(el.value, value, `restores ${JSON.stringify(value)}`)
+        selectionIs(t, el, start, end, 'is restored')
+        el.remove()
+    }
+})
+
+test('format("code") fences the lines between two fenced blocks',
+    async t => {
+        const value = '```\na\n```\nx\ny\n```\nb\n```'
+        const el = await scriptEditHost(value, 10, 13)
+        el.format('code')
+        t.equal(el.value,
+            '```\na\n```\n```\nx\ny\n```\n```\nb\n```',
+            'the fences around them belong to other blocks')
+        el.remove()
+    })
+
+test('format("code") on part of a fenced block does nothing', async t => {
+    // [value, start, end]
+    const cases:[string, number, number][] = [
+        ['```\na\nb\nc\n```', 4, 7],
+        ['```\na\nb\nc\n```', 6, 9],
+        // With the opening or the closing fence.
+        ['```\na\nb\n```', 0, 5],
+        ['```\na\nb\n```', 6, 11],
+        // From outside the block to inside it, and back out.
+        ['x\n\n```\na\nb\n```', 0, 8],
+        ['```\na\nb\n```\nx', 6, 13],
+        // In a fence that is never closed.
+        ['```\na\nb', 4, 7],
+        ['```\na\n\n\n', 6, 8],
+        // In containers.
+        ['> ```\n> a\n> b\n> c\n> ```', 6, 13],
+        ['- ```\n  a\n  b\n  ```', 6, 13],
+    ]
+    for (const [value, start, end] of cases) {
+        const el = await scriptEditHost(value, start, end)
+        t.equal(el.format('code'), false,
+            `no change to ${JSON.stringify(value)} at ${start}`)
+        t.equal(el.value, value, 'the block is kept')
+        selectionIs(t, el, start, end, 'is kept')
+        el.remove()
+    }
+})
+
+test('format("code") fences a whole unclosed fenced block', async t => {
+    const value = '```\na\nb\n'
+    const el = await scriptEditHost(value, 0, value.length)
+    t.equal(el.format('code'), true, 'reports a change')
+    t.equal(el.value, '````\n```\na\nb\n````\n', 'is all code')
+    el.remove()
+})
+
+test('format("code") across lines follows the rules of a user edit',
+    async t => {
+        const value = 'one\ntwo'
+        const fenced = '```\none\ntwo\n```'
+        const el = await scriptEditHost(value, 1, 6)
+        const seen:string[] = []
+        el.addEventListener('input', () => seen.push(el.value))
+
+        for (const attr of ['disabled', 'readonly']) {
+            el.setAttribute(attr, '')
+            t.equal(el.format('code'), false, `false while ${attr}`)
+            el.removeAttribute(attr)
+        }
+        el.setAttribute('maxlength', String(fenced.length - 1))
+        t.equal(el.format('code'), false, 'fences past the limit are refused')
+        t.equal(el.value, value, 'the value is kept')
+        t.deepEqual(seen, [], 'no input event')
+
+        el.setAttribute('maxlength', String(fenced.length))
+        el.focus()
+        el.setSelectionRange(1, 6)
+        t.equal(el.format('code'), true, 'fences that fit apply')
+        t.deepEqual(seen, [fenced], 'one input, after the change')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, value, 'one undo takes back both fences')
+        selectionIs(t, el, 1, 6, 'before the command is back')
+        el.dispatchEvent(redoKeyY())
+        t.equal(el.value, fenced, 'one redo adds them again')
+
+        el.setAttribute('maxlength', '1')
+        t.equal(el.format('code'), true, 'unfencing applies over the limit')
+        t.equal(el.value, value, 'the fences are gone')
+        el.remove()
+    })
+
+test('format("link") selects the url placeholder', async t => {
+    const el = await scriptEditHost('see docs now', 4, 8)
+    t.equal(el.format('link'), true, 'reports a change')
+    t.equal(el.value, 'see [docs](url) now', 'the selection is the text')
+    selectionIs(t, el, 11, 14, 'is the url')
+    el.remove()
+})
+
+test('format() is one undo step and one input event', async t => {
+    const commands:FormatCommand[] = [
+        'bold', 'italic', 'underline', 'code', 'link',
+    ]
+    for (const command of commands) {
+        const el = await scriptEditHost('abc', 1, 1)
+        document.execCommand('insertText', false, 'X')
+        el.setSelectionRange(1, 3)
+        const seen:string[] = []
+        el.addEventListener('input', () => seen.push(el.value))
+
+        el.format(command)
+        const formatted = el.value
+        t.deepEqual(seen, [formatted],
+            `${command} fires one input, after the change`)
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'aXbc', `one undo takes back ${command} alone`)
+        selectionIs(t, el, 1, 3, 'before the command is back')
+        el.dispatchEvent(redoKeyY())
+        t.equal(el.value, formatted, `one redo applies ${command} again`)
+        el.remove()
+    }
+})
+
+test('format() does nothing on a locked host', async t => {
+    for (const attr of ['disabled', 'readonly']) {
+        const el = await scriptEditHost('abc', 0, 3)
+        let inputs = 0
+        el.addEventListener('input', () => inputs++)
+        el.setAttribute(attr, '')
+
+        t.equal(el.format('bold'), false, `false while ${attr}`)
+        t.equal(el.value, 'abc', 'the value is kept')
+        t.equal(inputs, 0, 'no input event')
+
+        el.removeAttribute(attr)
+        el.focus()
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'abc', 'no undo step was added')
+        el.remove()
+    }
+})
+
+test('format() throws a TypeError for an unknown command', async t => {
+    const el = await scriptEditHost('abc', 0, 3)
+    const format = el.format as (command?:unknown) => boolean
+    const thrown = (command:unknown) => {
+        try {
+            format(command)
+        } catch (error) {
+            return error instanceof TypeError
+        }
+        return false
+    }
+    for (const command of ['blink', '', 'Bold', 'constructor', undefined]) {
+        t.ok(thrown(command), `${JSON.stringify(command)} throws`)
+    }
+    el.setAttribute('readonly', '')
+    t.ok(thrown('blink'), 'it throws on a locked host too')
+    t.equal(el.value, 'abc', 'the value is kept')
+    el.remove()
+})
+
+test('format() refuses a wrap over maxlength, not an unwrap', async t => {
+    const el = await scriptEditHost('abc', 0, 3)
+    let inputs = 0
+    el.addEventListener('input', () => inputs++)
+    el.setAttribute('maxlength', '6')
+
+    t.equal(el.format('bold'), false, 'a wrap past the limit is refused')
+    t.equal(el.value, 'abc', 'the value is kept')
+    selectionIs(t, el, 0, 3, 'is kept')
+    t.equal(inputs, 0, 'no input event')
+
+    t.equal(el.format('italic'), true, 'a wrap that fits applies')
+    t.equal(el.value, '*abc*', 'the wrapped value')
+
+    el.setAttribute('maxlength', '1')
+    t.equal(el.format('italic'), true, 'an unwrap over the limit applies')
+    t.equal(el.value, 'abc', 'the unwrapped value')
+    el.remove()
+})
+
+test('format() from a button acts on the selection and takes focus',
+    async t => {
+        const el = await scriptEditHost('one two', 4, 7)
+        const button = document.createElement('button')
+        document.body.appendChild(button)
+        const changes:string[] = []
+        el.addEventListener('change', () => changes.push(el.value))
+
+        button.focus()
+        t.ok(document.activeElement === button, 'the button has focus')
+        t.equal(el.format('bold'), true, 'reports a change')
+        t.equal(el.value, 'one **two**', 'the selection is wrapped')
+        t.ok(document.activeElement === el, 'the host has focus')
+        selectionIs(t, el, 6, 9, 'covers the wrapped text')
+
+        button.focus()
+        t.deepEqual(changes, ['one **two**'],
+            'leaving the host fires change, as after a shortcut')
+
+        el.setAttribute('maxlength', '1')
+        t.equal(el.format('underline'), false, 'a refused wrap')
+        t.ok(document.activeElement === button, 'does not take focus')
+
+        el.removeAttribute('maxlength')
+        el.format('bold')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'one **two**', 'undo takes back one command')
+        selectionIs(t, el, 6, 9, 'is back after undo')
+        el.remove()
+        button.remove()
+    })
+
+test('format() does nothing during a composition', async t => {
+    const el = await composingHost('format-composing')
+    compose(el, 'start')
+    userEdit('insertText', false, 'x')
+    t.equal(el.format('bold'), false, 'false while composing')
+    t.equal(el.value, 'x', 'the composed text is kept')
+    compose(el, 'end')
+    t.equal(el.format('bold'), true, 'it works after the composition')
+    el.remove()
+})
+
+test('format() takes a page write made just before it', async t => {
+    const el = await scriptEditHost('abc', 0, 3)
+    el.textContent = 'page'
+    el.setSelectionRange(0, 4)
+    el.textContent = 'write'
+    el.format('bold')
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, 'write', 'undo takes back only the format')
+    el.remove()
+})
+
+test('a shortcut and its command do the same', async t => {
+    const shortcuts:[string, FormatCommand][] = [
+        ['b', 'bold'],
+        ['i', 'italic'],
+        ['u', 'underline'],
+        ['k', 'link'],
+    ]
+    const cases:[string, number, number][] = [
+        ['one two', 4, 7],
+        ['one two', 3, 3],
+        ['', 0, 0],
+        ['**one**', 2, 5],
+        ['*one*', 1, 4],
+        ['__one__', 2, 5],
+        ['one\ntwo', 1, 5],
+        // A wrap passes the maxlength below.
+        ['one two three', 0, 13],
+    ]
+    const mod = isMac() ? { metaKey:true } : { ctrlKey:true }
+
+    for (const [key, command] of shortcuts) {
+        for (const [value, start, end] of cases) {
+            const run = async (apply:(el:MdArea) => void) => {
+                const el = await scriptEditHost(value, start, end)
+                el.setAttribute('maxlength', '14')
+                let inputs = 0
+                el.addEventListener('input', () => inputs++)
+                const states:unknown[] = []
+                const note = () => states.push(
+                    [el.value, el.selectionStart, el.selectionEnd, inputs])
+                apply(el)
+                note()
+                for (const press of [undoKey, undoKey, redoKeyY, redoKeyY]) {
+                    el.dispatchEvent(press())
+                    note()
+                }
+                el.remove()
+                return states
+            }
+            t.deepEqual(
+                await run(el => { el.format(command) }),
+                await run(el => pressKey(el, key, mod)),
+                `${command} on ${JSON.stringify(value)} ${start}..${end}`
+            )
+        }
+    }
+})
+
+test('a host whose setup threw has no format()', async t => {
+    const reports = catchReports()
+    const faulty = setupFaultHighlighter()
+    const el = document.createElement('markdown-area') as MdArea
+    el.id = 'failed-setup-format'
+    try {
+        useHighlighter(faulty)
+        document.body.appendChild(el)
+        t.ok(reports.errors.length > 0, 'the setup threw')
+        t.ok(!('format' in el), 'format is removed')
+
+        faulty.armed = false
+        useHighlighter(null)
+        await nextFrame()
+        t.equal(typeof el.format, 'function', 'a later setup defines it')
+    } finally {
+        reports.restore()
+        useHighlighter(null)
+        el.remove()
+    }
+})
+
+test('format() keeps the result selected on a host without focus',
+    async t => {
+        const hidden = await scriptEditHost('one two', 4, 7)
+        hidden.blur()
+        hidden.style.display = 'none'
+        const removed = await scriptEditHost('one two', 4, 7)
+        removed.remove()
+        await nextTask()
+
+        for (const el of [hidden, removed]) {
+            el.format('bold')
+            t.equal(el.value, 'one **two**', 'wrapped')
+            selectionIs(t, el, 6, 9, 'covers the wrapped text')
+            el.format('bold')
+            t.equal(el.value, 'one two', 'the same command unwraps')
+        }
+        hidden.remove()
+    })
+
+// -- format(): the line commands --
+
+test('format() adds a line marker to every touched line', async t => {
+    const cases:[FormatCommand, string, string][] = [
+        ['heading', 'one\n### two\n### three\nfour', 'one\n### two\nthree'],
+        ['quote', 'one\n> two\n> three\nfour', 'one\n> two\nthree'],
+        ['unordered-list', 'one\n- two\n- three\nfour', 'one\n- two\nthree'],
+        ['ordered-list', 'one\n1. two\n2. three\nfour', 'one\n1. two\nthree'],
+        ['task-list', 'one\n- [ ] two\n- [ ] three\nfour',
+            'one\n- [ ] two\nthree'],
+    ]
+    for (const [command, lines, caretLine] of cases) {
+        // From inside `two` to inside `three`
+        const el = await scriptEditHost('one\ntwo\nthree\nfour', 5, 10)
+        t.equal(el.format(command), true, `${command} reports a change`)
+        t.equal(el.value, lines, `${command} marks both lines`)
+        el.remove()
+
+        const caret = await scriptEditHost('one\ntwo\nthree', 5, 5)
+        caret.format(command)
+        t.equal(caret.value, caretLine, `${command} marks the caret's line`)
+        caret.remove()
+    }
+})
+
+test('format("ordered-list") numbers the touched lines from 1', async t => {
+    const lines = Array.from({ length:11 }, (_, i) => `item ${i}`)
+    const el = await scriptEditHost(lines.join('\n'), 0, 80)
+    el.format('ordered-list')
+    const numbered = el.value.split('\n')
+    t.equal(numbered[0], '1. item 0', 'the first is 1')
+    t.equal(numbered[8], '9. item 8', 'counting up')
+    t.equal(numbered[9], '10. item 9', 'past one digit')
+    el.remove()
+
+    const partial = await scriptEditHost('7. a\nb\n3) c', 0, 11)
+    partial.format('ordered-list')
+    t.equal(partial.value, '1. a\n2. b\n3. c', 'old numbers are replaced')
+    partial.remove()
+})
+
+test('format() removes a marker that every touched line has', async t => {
+    const cases:[FormatCommand, string, string][] = [
+        ['heading', '### a\n### b', 'a\nb'],
+        ['quote', '> a\n>\n>b', 'a\n\nb'],
+        ['unordered-list', '- a\n  - b\n\n- c', 'a\n  b\n\nc'],
+        ['ordered-list', '4. a\n5. b\n\n10. c', 'a\nb\n\nc'],
+        ['task-list', '- [ ] a\n- [x] b', 'a\nb'],
+    ]
+    for (const [command, marked, plain] of cases) {
+        const el = await scriptEditHost(marked, 0, marked.length)
+        t.equal(el.format(command), true, `${command} reports a change`)
+        t.equal(el.value, plain, `${command} takes the markers off`)
+        el.remove()
+    }
+
+    const mixed:[FormatCommand, string, string][] = [
+        ['heading', '### a\nb', '### a\n### b'],
+        ['quote', '> a\nb', '> a\n> b'],
+        ['unordered-list', '- a\nb', '- a\n- b'],
+        ['task-list', '- [x] a\nb', '- [x] a\n- [ ] b'],
+    ]
+    for (const [command, some, all] of mixed) {
+        const el = await scriptEditHost(some, 0, some.length)
+        el.format(command)
+        t.equal(el.value, all, `${command} marks only the lines without it`)
+        el.remove()
+    }
+})
+
+test('a list command replaces another list marker', async t => {
+    const cases:[FormatCommand, string, string][] = [
+        ['unordered-list', '1. a\n2) b\n- [x] c\n* d', '- a\n- b\n- c\n- d'],
+        ['ordered-list', '- a\n  + b\n1. [ ] c', '1. a\n  2. b\n3. c'],
+        ['task-list', '- a\n1. b\n* [ ] c', '- [ ] a\n- [ ] b\n- [ ] c'],
+    ]
+    for (const [command, before, after] of cases) {
+        const el = await scriptEditHost(before, 0, before.length)
+        t.equal(el.format(command), true, `${command} reports a change`)
+        t.equal(el.value, after, `${command} replaces the markers`)
+        el.remove()
+    }
+})
+
+test('format() marks blank lines only as a quote', async t => {
+    const cases:[FormatCommand, string][] = [
+        ['heading', '### a\n\n### b'],
+        ['quote', '> a\n>\n> b'],
+        ['unordered-list', '- a\n\n- b'],
+        ['ordered-list', '1. a\n\n2. b'],
+        ['task-list', '- [ ] a\n\n- [ ] b'],
+    ]
+    for (const [command, marked] of cases) {
+        const el = await scriptEditHost('a\n\nb', 0, 4)
+        el.format(command)
+        t.equal(el.value, marked, `${command} on a blank line between two`)
+        el.remove()
+
+        const blank = await scriptEditHost('a\n\nb', 2, 2)
+        const button = document.createElement('button')
+        document.body.appendChild(button)
+        button.focus()
+        let inputs = 0
+        blank.addEventListener('input', () => inputs++)
+        const quotes = command === 'quote'
+        t.equal(blank.format(command), quotes,
+            `${command} on a blank line alone`)
+        t.equal(blank.value, quotes ? 'a\n>\nb' : 'a\n\nb', 'the value')
+        t.equal(inputs, quotes ? 1 : 0, 'input fires only for a change')
+        t.equal(document.activeElement === blank, quotes,
+            'focus moves only for a change')
+        blank.remove()
+        button.remove()
+    }
+})
+
+test('the selection covers the same text after a line command', async t => {
+    // `[` and `]` stand for the ends of the selection, `|` for a caret
+    const cases:[FormatCommand, string, string][] = [
+        ['heading', '[one\ntwo]', '### [one\n### two]'],
+        ['heading', 'o[ne\nt]wo', '### o[ne\n### t]wo'],
+        ['heading', '### [one\n### two]', '[one\ntwo]'],
+        ['heading', '[### one]', '[one]'],
+        ['quote', 'a\n[b\n\nc]\nd', 'a\n> [b\n>\n> c]\nd'],
+        ['quote', 'a\n> [b\n>\n> c]\nd', 'a\n[b\n\nc]\nd'],
+        ['quote', '|', '>|'],
+        ['quote', 'a\n|\nb', 'a\n>|\nb'],
+        ['quote', '|\nb', '>|\nb'],
+        ['quote', '[\nb]', '>[\n> b]'],
+        ['unordered-list', '|one', '- |one'],
+        ['unordered-list', 'o|ne', '- o|ne'],
+        ['unordered-list', '-| one', '|one'],
+        ['unordered-list', '  [one]', '  - [one]'],
+        ['unordered-list', '12. o[n]e', '- o[n]e'],
+        ['ordered-list', '- [a\n- b\nc]', '1. [a\n2. b\n3. c]'],
+        ['ordered-list', '- [x] |a', '1. |a'],
+        ['task-list', '- [x] [a\nb]', '- [x] [a\n- [ ] b]'],
+        // A selection that ends at a line's start has none of its text
+        ['heading', '[one\n]two', '### [one\n]two'],
+        ['heading', '[### one\n]two', '[one\n]two'],
+        ['quote', '[one\n]', '> [one\n]'],
+    ]
+    // The ends are the last brackets that are not part of a task box
+    const parse = (text:string) => {
+        const plain = text.replace(/\[[ x]\]/g, '...')
+        const caret = plain.indexOf('|')
+        if (caret !== -1) {
+            return {
+                value:text.slice(0, caret) + text.slice(caret + 1),
+                start:caret,
+                end:caret,
+            }
+        }
+        const start = plain.indexOf('[')
+        const end = plain.indexOf(']')
+        return {
+            value:text.slice(0, start) + text.slice(start + 1, end) +
+                text.slice(end + 1),
+            start,
+            end:end - 1,
+        }
+    }
+    for (const [command, before, after] of cases) {
+        const from = parse(before)
+        const to = parse(after)
+        const el = await scriptEditHost(from.value, from.start, from.end)
+        el.format(command)
+        t.deepEqual(
+            [el.value, el.selectionStart, el.selectionEnd],
+            [to.value, to.start, to.end],
+            `${command} on ${JSON.stringify(before)}`
+        )
+        el.dispatchEvent(undoKey())
+        t.deepEqual(
+            [el.value, el.selectionStart, el.selectionEnd],
+            [from.value, from.start, from.end],
+            'undo restores the value and selection'
+        )
+        el.remove()
+    }
+})
+
+test('a line command follows the rules of every format', async t => {
+    const cases:[FormatCommand, string][] = [
+        ['heading', '### a\n### b'],
+        ['quote', '> a\n> b'],
+        ['unordered-list', '- a\n- b'],
+        ['ordered-list', '1. a\n2. b'],
+        ['task-list', '- [ ] a\n- [ ] b'],
+    ]
+    for (const [command, marked] of cases) {
+        const el = await scriptEditHost('a\nb', 0, 3)
+        const seen:string[] = []
+        el.addEventListener('input', () => seen.push(el.value))
+
+        for (const attr of ['disabled', 'readonly']) {
+            el.setAttribute(attr, '')
+            t.equal(el.format(command), false, `${command} while ${attr}`)
+            el.removeAttribute(attr)
+        }
+        el.setAttribute('maxlength', String(marked.length - 1))
+        t.equal(el.format(command), false, `${command} over maxlength`)
+        t.equal(el.value, 'a\nb', 'a refused command keeps the value')
+        t.deepEqual(seen, [], 'and fires no input')
+
+        el.setAttribute('maxlength', String(marked.length))
+        el.focus()
+        el.setSelectionRange(0, 3)
+        t.equal(el.format(command), true, `${command} within maxlength`)
+        t.deepEqual(seen, [marked], 'one input, after the change')
+
+        el.setAttribute('maxlength', '1')
+        t.equal(el.format(command), true, 'removal applies over the limit')
+        t.deepEqual(seen, [marked, 'a\nb'], 'one more input')
+        el.removeAttribute('maxlength')
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, marked, 'one undo takes back the removal')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'a\nb', 'and one more the markers')
+        selectionIs(t, el, 0, 3, 'is back')
+        el.dispatchEvent(redoKeyY())
+        t.equal(el.value, marked, 'one redo applies the command again')
+        el.remove()
+    }
+})

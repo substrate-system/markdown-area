@@ -1,6 +1,7 @@
 import { test } from '@substrate-system/tapzero'
 import { Lexer } from 'marked'
 import {
+    escapeHtml,
     renderPreview,
     renderSegments,
     rerenderSegments,
@@ -1160,6 +1161,22 @@ test('a long list item does not scan for a setext underline per line', t => {
     }
 })
 
+// marked adds each text line of a list item to the one before, and reads
+// the whole text so far to do it.
+test('a long list item is not lexed one text line at a time', t => {
+    const text = Lexer.rules.block.gfm.text
+    const lines = [
+        '  more *e*\n', '  *e* more\n', '  2024 was\n', '  a | b\n',
+        '   more\n',
+    ]
+    for (const line of lines) {
+        const value = longListItem(1000, line)
+        const calls = execCalls(value, regex => regex === text)
+        t.ok(calls <= 2, `${JSON.stringify(line)}: ${calls} calls`)
+        t.equal(textOf(renderPreview(value)), value, 'text is kept')
+    }
+})
+
 test('unclosed emphasis lexes in near-linear work', t => {
     const families:[string, (n:number) => string][] = [
         ['*a with one closer in the middle', n => {
@@ -1208,6 +1225,12 @@ test('the bounded lexer gives the tokens marked gives', t => {
         '*__x *x__*.__.a_ *_a',
         'a_b@c.de *x* f@g.hi',
         'see *a* www.b.com c@d.ef',
+        // A setext underline in a list item, with a tab after it.
+        '- b\n  =\t\nc',
+        '- b\n -\t \n a',
+        // marked trims any whitespace from the end of a list item.
+        '- a\n=\u00a0',
+        '- a\n  -\u2003\n',
     ].filter(value => {
         const expected = JSON.stringify(Lexer.lex(value, { gfm:true }))
         return JSON.stringify(lex(value)) !== expected
@@ -1221,6 +1244,40 @@ test('the bounded lexer gives the tokens marked gives', t => {
         }
         const expected = JSON.stringify(Lexer.lex(value, { gfm:true }))
         if (JSON.stringify(lex(value)) !== expected) differing.push(value)
+    }
+
+    t.deepEqual(differing, [], 'no generated value differs')
+})
+
+// Oracle: marked without the bounds. The lines are what a run of text
+// lines in a list item can meet: each block marked could start there, an
+// indented line (which joins the text above it) and a setext underline.
+test('text lines of a list item lex as marked lexes them', t => {
+    const lines = [
+        '- a\n', '  b\n', '  c\n', '  | d |\n', '  |-|\n', '  ---\n',
+        '  ===\n', '      e\n', '  \tf\n', '\n', '  1. g\n', '  - h\n',
+        '  > i\n', '  [j]: k\n', '  <div>\n', '  ```\n', '  # l\n',
+        '  *m*\n', 'n\n', '  2. o\n', '  -\n', '  a|b\n', '  -|-\n',
+        '   p\n', ' q\n', '  ***\n',
+    ]
+    const random = seeded(11)
+    // marked throws on a few values, and then both must.
+    const outcome = (tokens:() => unknown):string => {
+        try {
+            return JSON.stringify(tokens())
+        } catch {
+            return 'threw'
+        }
+    }
+    const differing:string[] = []
+
+    for (let i = 0; i < 8000 && !differing.length; i++) {
+        let value = ''
+        for (let j = 2 + Math.floor(random() * 20); j > 0; j--) {
+            value += lines[Math.floor(random() * lines.length)]
+        }
+        const expected = outcome(() => Lexer.lex(value, { gfm:true }))
+        if (outcome(() => lex(value)) !== expected) differing.push(value)
     }
 
     t.deepEqual(differing, [], 'no generated value differs')
@@ -1339,6 +1396,26 @@ test('a fence in a container keeps the text of the value', t => {
     }
     useHighlighter(null)
 })
+
+// Each container above the fence has its own marker on a code line.
+test('a highlighter that only escapes renders a nested fence as none does',
+    t => {
+        const values = [
+            ...CONTAINER_FENCES,
+            '> > ~~~js\n> > x\n',
+            '> > ```js\n> > \n> > ```\n',
+            '> >```js\n> >a\n>>b\n',
+            '> > > ```js\n> > > a\n> > > ```',
+            '> - > ```js\n>   > a\n>   > ```',
+        ]
+        for (const value of values) {
+            const plain = renderPreview(value)
+            useHighlighter({ highlight:code => escapeHtml(code) })
+            const highlighted = renderPreview(value)
+            useHighlighter(null)
+            t.equal(highlighted, plain, JSON.stringify(value))
+        }
+    })
 
 test('a fence in a container renders the same incrementally', t => {
     useHighlighter({

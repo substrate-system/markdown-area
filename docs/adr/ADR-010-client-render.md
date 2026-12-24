@@ -62,3 +62,12 @@ preview itself, so an empty host needs no client render. The `render` and
 `renderParts` statics are attached to the class after `.setup()`, for
 server rendering, and hosts get a `constructor` without them because
 that is where microtags looks for the link.
+
+## Update 2026-12-22: a stripped browser build
+
+There is now a separate stripped build. The hydrate build
+([ADR-031](ADR-031-server-client-hydrate-builds.md)) leaves out the
+`render` and `renderParts` statics and render support, for pages that
+only hydrate server-rendered markup. A page opts in with the `hydrate`
+export condition; the client build still has them. An empty host works
+in both.

@@ -2,6 +2,10 @@
 
 **Date:** 2026-07-28
 
+**Amended by:** [ADR-031](ADR-031-server-client-hydrate-builds.md).
+CommonJS is built for the server build and the modules it shares, not for
+the client and hydrate builds, and `./min/*` is ESM only.
+
 ## Context
 
 Consumers resolve packages differently. A bundler wants ESM, a Node

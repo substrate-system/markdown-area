@@ -1,9 +1,7 @@
 /**
- * Build the CommonJS files (ADR-007).
- *
- * `node scripts/build-cjs.mjs` compiles `src/` to `dist/*.cjs`.
- * With `--min` it converts the minified ESM files, so it must run after
- * `build-esm:min`; both then share the same split between files.
+ * Build the CommonJS files (ADR-007, ADR-031): the server entries and
+ * the modules they share, from `src/` to `dist/*.cjs`. The client and
+ * hydrate builds are ESM only, so their entries are left out.
  *
  * Each file `require`s its `.cjs` siblings, so there is one instance of
  * each module. `marked` is ESM-only and is bundled in.
@@ -12,9 +10,15 @@ import { readdirSync } from 'node:fs'
 import path from 'node:path'
 import { build } from 'esbuild'
 
-const min = process.argv.includes('--min')
-const from = path.resolve(min ? 'dist' : 'src')
-const suffix = min ? '.min.js' : '.ts'
+const from = path.resolve('src')
+
+/** The entries of the client and hydrate builds. */
+const esmOnly = [
+    'index.ts',
+    'generic.ts',
+    'hydrate.ts',
+    'generic-hydrate.ts'
+]
 
 /** Keep sibling imports as `require`s of the matching `.cjs` file. */
 const cjsSiblings = {
@@ -32,7 +36,8 @@ const cjsSiblings = {
 
 await build({
     entryPoints: readdirSync(from)
-        .filter(name => name.endsWith(suffix))
+        .filter(name => name.endsWith('.ts'))
+        .filter(name => !esmOnly.includes(name))
         .map(name => path.join(from, name)),
     bundle: true,
     format: 'cjs',
@@ -43,7 +48,6 @@ await build({
     outExtension: { '.js': '.cjs' },
     tsconfig: 'tsconfig.build.json',
     keepNames: true,
-    minify: min,
     sourcemap: true,
     logLevel: 'warning'
 })

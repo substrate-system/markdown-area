@@ -99,13 +99,36 @@ const CONTAINER_BODIES = [
 
 interface Row { prefix:string, body:string }
 
-const containerRows = gs.arrays(
-    gs.tuples(
-        gs.sampledFrom([...CONTAINER_PREFIXES]),
-        gs.sampledFrom([...CONTAINER_BODIES])
-    ).map(([prefix, body]):Row => ({ prefix, body })),
-    { minSize:2, maxSize:5 }
-)
+const containerRow = gs.tuples(
+    gs.sampledFrom([...CONTAINER_PREFIXES]),
+    gs.sampledFrom([...CONTAINER_BODIES])
+).map(([prefix, body]):Row => ({ prefix, body }))
+
+/**
+ * A line whose end the line oracle can judge. Fence lines and blank
+ * lines are decided by the probe.
+ */
+const judgedRow = gs.tuples(
+    gs.sampledFrom([...CONTAINER_PREFIXES]),
+    gs.sampledFrom(CONTAINER_BODIES.filter(body => {
+        return !/^ *(`{3,}|~{3,})/.test(body) && !/^\s*$/.test(body)
+    }))
+).map(([prefix, body]):Row => ({ prefix, body }))
+
+/**
+ * Two to five rows and the index of a judged one among them. Drawing
+ * that row apart, in place of rejecting the cases where a drawn index
+ * lands on a fence or blank line, keeps most cases.
+ */
+const containerRows = gs.tuples(
+    gs.arrays(containerRow, { minSize:1, maxSize:4 }),
+    judgedRow,
+    gs.integers({ minValue:0, maxValue:4 })
+).map(([others, judged, at]) => {
+    const line = Math.min(at, others.length)
+    const rows = [...others.slice(0, line), judged, ...others.slice(line)]
+    return { rows, line }
+})
 
 // ---------------------------------------------------------------------
 // fence-close-rule-agrees-with-marked
@@ -247,33 +270,43 @@ function codeLines (
     tokens:any[],
     text:string,
     base:number,
-    out:Set<number>
+    out:Set<number>,
+    lines:string[]
 ):number {
     let from = 0
     let misses = 0
     for (const t of tokens) {
         const raw = String(t.raw)
         const idx = text.indexOf(raw, from)
-        if (idx < 0) {
+        const start = base + text.slice(0, idx).split('\n').length - 1
+        // `marked` can give a quote's `text` with a line more or fewer
+        // than the value has, so a token found there can be on another
+        // line of the value. Its own lines must be the ones found.
+        const found = idx >= 0 && raw.replace(/\n+$/, '').split('\n')
+            .every((rawLine, l) => {
+                const valueLine = lines[start + l]
+                return valueLine !== undefined &&
+                    valueLine.trim().endsWith(rawLine.trim())
+            })
+        if (!found) {
             // A token with no fence in it adds no code lines; only a
             // fence the oracle cannot place leaves it without a verdict.
             if (holdsFence(t)) misses++
             continue
         }
         from = idx + raw.length
-        const start = base + text.slice(0, idx).split('\n').length - 1
         if (t.type === 'code' && t.codeBlockStyle !== 'indented') {
             const n = raw.replace(/\n+$/, '').split('\n').length
             for (let l = 0; l < n; l++) out.add(start + l)
         }
         if (t.type === 'blockquote') {
-            misses += codeLines(t.tokens, String(t.text), start, out)
+            misses += codeLines(t.tokens, String(t.text), start, out, lines)
         }
         if (t.type === 'list') {
-            misses += codeLines(t.items, raw, start, out)
+            misses += codeLines(t.items, raw, start, out, lines)
         }
         if (t.type === 'list_item') {
-            misses += codeLines(t.tokens, String(t.text), start, out)
+            misses += codeLines(t.tokens, String(t.text), start, out, lines)
         }
     }
     return misses
@@ -282,7 +315,7 @@ function codeLines (
 property(
     'in-fenced-code-agrees-with-marked: container line ends',
     tc => {
-        const rows = tc.draw(containerRows, 'rows')
+        const { rows, line:li } = tc.draw(containerRows, 'rows')
         const value = rows.map(r => r.prefix + r.body).join('\n')
         const blocks = lex(value)
         tc.assume(blocks !== null)
@@ -291,14 +324,9 @@ property(
         )
         const inCode = new Set<number>()
         // The oracle could not place a token: no verdict for this value.
-        tc.assume(codeLines(blocks!, value, 0, inCode) === 0)
-        const li = tc.draw(
-            gs.integers({ minValue:0, maxValue:rows.length - 1 }),
-            'line'
+        tc.assume(
+            codeLines(blocks!, value, 0, inCode, value.split('\n')) === 0
         )
-        const body = rows[li].body
-        // Fence lines and blank lines are decided by the probe.
-        tc.assume(!/^ *(`{3,}|~{3,})/.test(body) && !/^\s*$/.test(body))
         const end = rows.slice(0, li + 1)
             .reduce((n, r) => n + r.prefix.length + r.body.length + 1, 0) - 1
         assertEqual(

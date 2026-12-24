@@ -11,6 +11,7 @@ import './lifecycle.js'
 import './input.js'
 import './machine.js'
 import './robust.js'
+import './pages.js'
 
 declare global {
     interface Window {

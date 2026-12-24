@@ -22,8 +22,38 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
   and ends at a blank line, the next `**Field:**` line, a heading or
   a checklist item. Example:
   `**Blocked by:** 01, 02, newsletter-audit 16 (shares the import route)`
+- A field marker counts only at the start of its line, after optional
+  indentation or a `-` list marker, so a marker quoted inside other text
+  is ignored
 - Comments and conversation history append to the bottom of the file under
   a `## Comments` heading
+
+## Ticket directories (`redeye --micro`)
+
+The `microtickets` skill writes a ticket as a directory instead of a
+file, for runs with `redeye --micro`:
+
+```
+.scratch/<feature-slug>/issues/
+  01-parse-config/
+    index.md
+    01-read-file.md
+    02-validate-fields.md
+```
+
+- The directory is named `<NN>-<slug>`, numbered from `01` like a
+  ticket file
+- `index.md` holds the ticket's `**Status:**`, `**Blocked by:**` and
+  `**Touches:**` lines, then the context every item shares. It has no
+  checkboxes. Blocking edges are written here only; items have none
+- Each item is a file `<NN>-<slug>.md` in the same directory, numbered
+  from `01`, with its own `**Status:**` line (`ready-for-agent` or
+  `done`), a `**Touches:**` line, the one behaviour it builds, and its
+  `- [ ]` acceptance criteria
+- redeye runs the items in number order, one agent session each, and
+  marks each item `done` on the ticket branch as it passes
+- Ticket directories must be tracked in git: `redeye --micro` stops
+  when they are gitignored
 
 ## When a skill says "publish to the issue tracker"
 

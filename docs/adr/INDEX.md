@@ -37,6 +37,9 @@ template-only scaffold decision, removed) is absent.
 | [ADR-027](ADR-027-render-never-throws-or-loses-text.md) | The render never throws and never loses text | 2026-12-16 |
 | [ADR-028](ADR-028-textarea-parity-for-undocumented-behavior.md) | Textarea parity resolves behavior the docs do not cover | 2026-12-16 |
 | [ADR-029](ADR-029-preact-signals-engine-by-default.md) | Run on Preact signals by default, any engine through `/generic` | 2026-12-18 |
+| [ADR-030](ADR-030-format-command-api.md) | A public format command API, shared with the keyboard shortcuts | 2026-12-22 |
+| [ADR-031](ADR-031-server-client-hydrate-builds.md) | Server, client and hydrate builds through export conditions (amends ADR-007, ADR-010, ADR-011) | 2026-12-22 |
+| [ADR-032](ADR-032-trusted-types-policy-and-inert-parse.md) | A Trusted Types policy, and markup parsed in an inert HTML document | 2026-12-23 |
 
 These describe `microtags` `^0.1.12`. That version is required, not
 incidental: 0.1.4 is the first version whose `setup()` skips

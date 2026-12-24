@@ -13,10 +13,16 @@ export function lineEnd (host:Node):Element|null {
         null
 }
 
-/** Put the `<br>` back after the host's text if an edit removed it. */
+const XHTML = 'http://www.w3.org/1999/xhtml'
+
+/**
+ * Put the `<br>` back after the host's text if an edit removed it. In an
+ * XML document `createElement('br')` need not make a line break, so the
+ * namespace is given.
+ */
 export function keepLineEnd (host:HTMLElement):void {
     if (lineEnd(host)) return
-    host.appendChild(host.ownerDocument.createElement('br'))
+    host.appendChild(host.ownerDocument.createElementNS(XHTML, 'br'))
 }
 
 /** The number of children before the line end. */

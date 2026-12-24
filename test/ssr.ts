@@ -1,5 +1,4 @@
 import { test } from '@substrate-system/tapzero'
-import 'microtags/render-support'
 import {
     MarkdownArea,
     useHighlighter,

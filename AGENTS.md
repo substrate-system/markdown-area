@@ -35,6 +35,111 @@ All browser tests share one `document`. Each test must create its host
 with a unique `id`, wait for it with `waitFor('#id')`, and call
 `el.remove()` before ending. Never use bare `waitFor('markdown-area')`.
 
+### Fixture pages (`test:pages`)
+
+`npm run test:pages` bundles `test/pages.ts` with `test/build-pages.mjs`
+and is part of `npm test`. `openPage()` in `test/_fixture-page.ts` opens
+a fixture page, the element on a page of its own: an `<iframe>` whose
+`src` is a Blob URL. The element is loaded inside it, so it runs in the
+iframe's own realm, under that page's policy and document type. tapout
+cannot serve a second page, and need not.
+
+`elementBundle()` in `test/_element-bundle.mjs` builds the element as a
+classic script, since Chromium runs no module script in an XML document,
+and `test/build-pages.mjs` and `test/hegel/build-browser.mjs` embed it
+as `ELEMENT_BUNDLE`, so any Hegel browser suite can open fixture pages
+too, as the twin property in `test/hegel/pages.ts` does.
+
+Type a fixture page by `openPage({ type, csp, body })`; `type:'xhtml'`
+serves `application/xhtml+xml`, and `csp` is a `<meta>` policy that the
+browser enforces.
+
+Never use an HTML sink (`innerHTML`, `insertAdjacentHTML`) on a fixture
+page's nodes: on a Trusted Types page that is a violation, which the
+browser logs as a console error, and tapout fails the run on any console
+error. So no test can trip a policy on purpose; a refused policy is
+tested by replacing `createPolicy` (see "Trusted Types and XML
+documents"). Put markup in `body`, or build nodes with `createElement`
+and `textContent`.
+
+A fixture page's nodes belong to another realm, so compare by
+`localName`/`nodeType`, never `instanceof`.
+
+Type with `typeText(page, text)`. It uses the main page's `execCommand`
+captured at module load, so it is a plain browser edit, not the
+element's wrapped script edit.
+
+The `before` option is appended to the trap script, the first script on
+the page, so it runs before the element is defined; use it for setup
+that must precede `define()`. The trap records uncaught errors and
+`securitypolicyviolation` events, and cancels each error event, so a
+recorded error does not fail the tapout run (verified: an uncaught error
+in a fixture iframe is recorded in `page.errors` and the run still
+passes). `page.errors` and `page.violations` return copies of those
+arrays. Loading the element bundle under a Trusted Types policy is no
+violation: defining a custom element is not a sink.
+`page.parsed(id)` holds the nodes the parser made in a host, taken before
+the element was defined; use it to check that setup kept them.
+`undo(host)` dispatches a `beforeinput`, so wait a task between two.
+`sameAsTwin(t, host, twin, what)` is the cross-page assertion: it checks
+two hosts on two fixture pages have the same `value` and the same
+`serializeNodes` (which compares by `nodeType`, so it crosses realms and
+document types). An `xhtml` body round-trips through `asXml`, so entities
+and newlines survive and the same `body` yields the same value on both
+page kinds; pass the same `body` to both `openPage` calls.
+`onEveryPage(what, body, run)` in `test/pages.ts` runs a case on each
+entry of `PAGES` beside a twin on a plain page, and checks that the page
+reports no error or violation. Write a new page case with it, and add a
+new kind of page to `PAGES`. Drive the page and its twin one after the
+other, never interleaved: each needs the focus while it is typed in.
+
+### Trusted Types and XML documents
+
+`parseMarkup()` in `src/patch.ts` is the only HTML sink in `src/`
+(ADR-032). Both of its `innerHTML` assignments go through `trusted()`,
+which uses the page's one `markdown-area` policy. Parse any new markup
+through `parseMarkup()`; do not add a sink elsewhere. The policy and the
+inert document are made on first use and kept: a page that lists policy
+names refuses a second one of the same name. `src/patch.ts` must touch
+`trustedTypes` and `document` only inside functions, as Node loads it
+too (`test:dist`).
+
+When the page refuses the policy, `markupAllowed()` is false for good
+and one error is reported. `applyPreview()` then calls `showPlain()`
+instead of `patchHost()`, so nothing may parse markup without asking
+`markupAllowed()` first. The host then holds Text nodes and the line end
+only, while `rendered` still has the segments, so do not assume the DOM
+has their spans.
+
+A real refusal makes the browser log a console error, which fails a
+tapout run. Test one with `onRefusingPage()` in `test/pages.ts`, which
+replaces `createPolicy` on an enforcing page. `onEveryPage()` cannot be
+used there: it expects no error and a twin with the same nodes.
+Its last argument is the page type; pass `'xhtml'` for an XHTML page.
+
+An XML document can hold a CDATA section, which is neither an element
+nor a Text node, so `host.children` misses it and the selection offsets
+do not count it. To check what a host holds, test every `childNodes`
+entry with `isText()`. `openPage()`'s `body` cannot hold one (it is
+parsed as HTML first); make it by script with `createCDATASection()`.
+
+`parseMarkup()` always uses the HTML parser: its `<template>` is made in
+one inert HTML document from the module's own `document`, the realm the
+policy belongs to. `patchHost()` adopts the nodes into the host's
+document when it inserts them. Never parse or make a `<template>` with
+`host.ownerDocument`: in an XML document `innerHTML` is parsed as XML,
+and throws for control characters. Make elements in the host's document
+with `createElementNS('http://www.w3.org/1999/xhtml', ...)`, and compare
+`localName`, never `tagName`. An element with no namespace stays in the
+host when it moves back to a page: a `<br>` like that passes `lineEnd()`
+but breaks typing on the last line.
+
+In `test/pages.ts`, `onEveryPage()` runs on XHTML pages too, so its body
+cannot hold text that XML forbids; set that by script. Use `intoXml()`
+with `onTwoPages()` for a host in a `createDocument` document. Such a
+document has no window, so no selection: nothing can be typed there, only
+after the host is moved back.
+
 ### Input event re-dispatch pattern
 
 The host is the contenteditable, so the browser's own `input` events
@@ -158,6 +263,11 @@ redo stack included. The current entry can differ from the host's value
 selection it is given and returns, so never rely on object identity. A
 clock that steps back ends the typing group.
 
+Text put over the same text (typed or by `execCommand`) fires `input`,
+as on a textarea, and is such a push: no step, so undo does not bring
+back the selection it replaced. A model that expects a step for every
+`input` fails there.
+
 For typed input, `before` is the host's stored `selection` in
 `src/element.ts` (see "Selection API and formatting").
 `document.execCommand('insertText')` does NOT fire `beforeinput` in the
@@ -178,6 +288,12 @@ delete with no selection is never cut. A test against a
 `<textarea>` that skips the wait can see the host keep text the textarea
 drops (typing over a selection when nothing fits). Real typing fires
 `beforeinput` first and agrees.
+
+Text put in front of a combining mark or an emoji modifier joins it into
+one character, and Chromium leaves the caret after that character, past
+text the edit did not insert. The cut then takes the text at the
+selection's start (the second branch of `limitEdit()`), not the text
+that ends at the caret.
 
 A `'typing'` edit that replaces a selection or inserts more than one
 grapheme (`Intl.Segmenter`) is pushed like `'other'`: its own step,
@@ -230,6 +346,10 @@ deletion joins two lone halves, `insertionPoint()` follows Chromium:
 text whose first line is empty or holds a space or tab goes after the
 pair, other text between the halves. Measure a real textarea before
 changing these rules.
+
+An `insertText` of no text that deletes a selection up to the end of the
+value leaves the caret before a final newline, not on the empty last
+line. A `delete` of the same selection leaves it after the newline.
 
 `document.execCommand` in a test is therefore a page's edit, not a
 keystroke. To test typing (undo grouping), use `userEdit` from
@@ -374,6 +494,14 @@ comparison; rerun it with many more cases after a `marked` upgrade or a
 change to a bound. A bound must not read the rest of the string per
 token (`includes`, `endsWith`): that is quadratic too, and `exec` counts
 do not show it. Ask the whole source once in `lex()` instead.
+
+`marked` joins the text lines of a list item one at a time and reads the
+whole token again for each (`raw.endsWith`), so one long item is
+quadratic. `text()` in `BoundedTokenizer` takes the whole run of lines at
+once, where no setext underline is ahead; `textLinesEnd()` must stop at
+every line another block rule would take. A line `marked` trims can end
+in any Unicode whitespace, so the underline patterns there allow it.
+Reference definition lines (`[a]: b`) in one item are still quadratic.
 
 ### Blocks and segments
 
@@ -611,7 +739,7 @@ The range is written only if it does not already match (ADR-022). An
 empty Text node serializes to nothing, so a range that holds one never
 matches: Chromium leaves one when `execCommand('insertText', false, '')`
 empties the host. Otherwise `applyPreview()` cannot be relied on to reset the selection or to
-replace nodes. The markup is parsed in a `<template>` and serialized
+replace nodes. The markup is parsed by `parseMarkup()` and serialized
 for that comparison. The serializer must keep writing every attribute,
 or a highlighter change that only touches `style` or `data-*` would be
 skipped.
@@ -619,7 +747,9 @@ skipped.
 The HTML parser does not keep every character: it drops U+0000 from
 text and reads `&#0;` as U+FFFD. `parseMarkup()` in `src/patch.ts`
 parses with a stand-in for U+0000 and puts it back, so parse segment
-markup only through it. The server render is exempt.
+markup only through it. It also applies the page's Trusted Types policy;
+where the page refused that, `applyPreview()` writes plain text with
+`showPlain()` and nothing is patched. The server render is exempt.
 
 Patching leaves neighbouring Text nodes unmerged, so do not assume a
 run of plain text is one node.
@@ -670,12 +800,13 @@ After setup, the host's last child is a `<br>`, the line end, for every
 value including the empty one (ADR-026). It gives a final newline a line
 to draw, so Chromium neither doubles an Enter at the end nor drops a
 final newline when the empty last line is typed on. It has no text, so
-`value === textContent` holds.
+`value === textContent` holds. `keepLineEnd()` makes it in the HTML
+namespace, as an XML document's `createElement('br')` is no line break.
 
-- It is outside every segment. `applyPreview()` adds it after patching,
-  `patchHost()` ends its range before it (`contentEnd()` in
-  `src/selection.ts`), and `findPosition()` puts a caret at the end of a
-  value that ends in `\n` before it.
+- It is outside every segment. `applyPreview()` adds it after
+  `patchHost()` or `showPlain()`, `patchHost()` ends its range before it
+  (`contentEnd()` in `src/selection.ts`), and `findPosition()` puts a
+  caret at the end of a value that ends in `\n` before it.
 - Typing on the last line removes it. `commitInput()` restores it at
   once through `edits.quietly()`, because the next key can come before
   the re-style. Any new path that lets the browser edit must do the
@@ -725,6 +856,10 @@ LF, and `replaceNewlines()` puts each line end and the next line's prefix
 returned HTML. So prefixes can sit inside a highlighter's span. Indented
 code in a container gets no token. A new range on `Token` must be mapped
 in `mapToken()` and `rawToken()` too.
+
+`renderHeld()` draws each ancestor's marker as a span of its own. Two
+quotes' markers can touch (`> > `), and one span over both differs from
+the render with no highlighter.
 
 Each markdown area follows the installed highlighter through
 `watchHighlighter()` (internal to `src/live-preview.ts`, not re-exported):
@@ -829,12 +964,25 @@ goes to `reportError`, or to `console.error` in Node.
 because `live-preview` holds the installed highlighter. `build-esm:min`
 uses `--splitting`, so `dist/*.min.js` import hashed `chunk-*` files.
 `scripts/build-cjs.mjs` keeps sibling imports as `.cjs` requires and
-bundles `marked`, which is ESM-only. Its `--min` pass converts the
-minified ESM output, so it runs after `build-esm:min`.
+bundles `marked`, which is ESM-only.
+
+Formats differ per build (ADR-031): no `.cjs` for the client and hydrate
+entries (`esmOnly` in `scripts/build-cjs.mjs`), no `.min.js` for the
+server ones (the `grep` in `build-esm:min`). An entry with no `.cjs` needs
+its own `exports` key with only `import`, or `./*` sends a `require` to a
+missing file. A new entry goes in the right list, and `SERVER_ENTRIES` in
+`test/dist.ts` if it is a server one.
 
 `npm run test:dist` (`test/dist.ts`) builds, then loads every exports
 target in a fresh Node process, with `require(esm)` off for `require`.
 A new runtime dependency must load that way or be bundled.
+
+`scripts/build-cts.mjs` writes a `.d.cts` for each `.cjs`, from its
+`.d.ts`, by rewriting the import lines. In `exports`, `types` goes inside
+each `import` and `require` target, never beside them: a shared `.d.ts`
+is an ES module to TypeScript, and a CommonJS consumer then fails under
+`module: node16`. `typeErrors()` in `test/dist.ts` type-checks a consumer
+that exists only in memory; use it for any check of the built types.
 
 ### Signal engine and entry modules
 
@@ -843,17 +991,22 @@ types from `microtags/generic`, never from `microtags` (that entry has
 alien-signals built in and registers it). `src/index.ts`, the default
 entry, imports `src/engine.ts` first, which registers
 `@preact/signals-core` with `signals()` from `microtags/signals/preact`,
-then re-exports the element module. Keep that order: the element
+then re-exports the element module, with `MarkdownArea` taken from
+`src/render-statics.ts`. Keep that order: the element
 module's `define()` upgrades hosts already in the page, and with no
 engine microtags throws "no signal engine". New component code goes in
-`src/element.ts`; `src/index.ts` holds nothing else.
+`src/element.ts`; the entries hold nothing else.
 
 `@preact/signals-core` is external in the CommonJS build, as
 `microtags` is, so a consumer shares the app's copy; two copies are two
 engines and microtags throws. The `/min` files bundle their own copy
 and cannot share one. A test of the default entry's engine registers the
 app's `@preact/signals-core` after importing the entry and checks it
-does not throw (`test/dist.ts`). A host present before the import is
+does not throw (`test/dist.ts`). `src/engine.ts` must not import
+`@preact/signals`: it loads the Preact runtime and still passes that
+engine check. `printPreactFiles()` in `test/dist.ts` catches it, reading
+source maps too, since a bundled copy loads no file of its own.
+A host present before the import is
 made by `test/_early-host.ts`, imported ahead of the entry in
 `test/preact.ts`. That one upgrades on the app's engine, so it cannot
 show that the default entry registers its own before `define()`;
@@ -863,9 +1016,9 @@ does (a `value` write reaching `textContent`): the prototype's early
 accessors answer `value` without setup.
 
 `src/generic.ts` (`/generic`) re-exports the element module and
-registers no engine; the page registers its own first. Both entries
+registers no engine; the page registers its own first. All entries
 must export the same names, so a new export goes in `src/element.ts`,
-never in either entry. The `./*` export publishes every `src/*.ts`
+never in an entry. The `./*` export publishes every `src/*.ts`
 module, so a new one is a public subpath and the dist suite loads it
 with no engine registered. Engine checks in `test/dist.ts` each run in
 a fresh process, since a process holds one engine; `alien-signals` is a
@@ -884,6 +1037,35 @@ engine needs its own bundle and script; never import an entry that
 registers an engine into it. Without the engine import, every host
 fails to set up, which is a quick check that the suite depends on it.
 
+### Builds and export conditions
+
+`.` and `./generic` each resolve to a server, client or hydrate build by
+export condition (ADR-031). The client entries are `src/index.ts` and
+`src/generic.ts`, the server ones `src/server.ts` and
+`src/generic-server.ts`, the hydrate ones `src/hydrate.ts` and
+`src/generic-hydrate.ts`. Server and client have the same contents, so
+change both; hydrate is the same without `src/render-statics.ts`.
+
+`src/element.ts` must not import `microtags/render-support`, nor
+`src/render-statics.ts`, which adds `render` and `renderParts` and
+registers render support. The entries export its `MarkdownArea` by name,
+which wins over the one from `export *`. Code the element and the server
+render share goes in a module of its own (`src/default-text.ts`), not in
+an export of `src/element.ts`, which every entry would publish.
+
+Order the conditions in `package.json` with care: the first match wins.
+`workerd` precedes `browser` because Wrangler sets both. `test/dist.ts`
+runs each condition with Node's `--conditions` flag. Its sweep of the map
+reads `import`/`require` keys under a condition as the ways to load it.
+
+`test/hydrate.ts` (`test:hydrate`) imports the package by its own name, so
+that esbuild's `--conditions` applies; a `../src` import would skip the
+`exports` map. It therefore needs `dist/`, which its script builds.
+`test/_package.d.ts` types that name, because `test:types` runs before
+any build: a new member the suite uses goes there.
+`test/build-hydrate.mjs` renders the page's markup with the server build
+and embeds it with `define`.
+
 ### Demo and README loaders stay in sync
 
 `example/index.ts` installs the Prism adapter with the same language
@@ -897,7 +1079,7 @@ inserting text containing `\n` that way can drop the newlines.
 
 `MarkdownArea.render({}, { children: 'markdown text' })` passes the
 default value through the `children` option. `renderRecord` in
-`src/element.ts` turns it into the same span markup the browser would.
+`src/render-statics.ts` turns it into the same span markup the browser would.
 
 Do not add `.render()` to the builder, or a `renderParts` static that a
 host's `constructor` can reach: microtags would fill a blank host with
@@ -983,8 +1165,27 @@ release.
   an injected fault's `error` event is enough there. Do not load a suite
   straight into tapout's page.
 
+A property over fixture pages (`test/hegel/pages.ts`) opens its pages
+once, in the first case, as each one loads the whole element. The page's
+`errors` and `violations` add up over the cases, so after a first one
+every case fails and Hegel shrinks to an empty value: look at the
+message, not at the shrunk value.
+
 A Hegel rule rejected (`assume`) after it edited the DOM still has the
 invariants checked, so put the host back to the model before rejecting.
+
+### Hegel Node suite
+
+- A process holds one signal engine, and the ESM, CommonJS and `/min`
+  builds each bring their own. The dist equivalence properties in
+  `test/hegel/render.ts` load each build in a worker thread of its own,
+  and `everyBuild()` fails a property that would run over no build.
+- The scale probe in `test/hegel/tokenizer.ts` judges growth, the CPU
+  time of the largest size against a quarter of it, not a wall-clock
+  bound: the same render takes twice as long while other work loads the
+  machine.
+- A generator that rejects most draws (`assume`, `filter`) fails on some
+  seeds with Hegel's filter health check. Build the case instead.
 
 ### Prevented keydowns
 
@@ -1123,19 +1324,42 @@ moves its caret to the end, as on a textarea. A test that needs the
 document selection in a host must `focus()` it before setting the
 selection.
 
-Formatting shortcuts (B/I/U/K) use an `applyFormatting` helper that
-toggles markers by checking whether the characters immediately
-surrounding the selection are the marker string. The `executeFormat`
-helper handles the common path: apply preview, restore caret, push
-to undo history, dispatch input event, and check maxlength. Like
-`applyListEdit`, it passes the pre-format selection to
+Format commands (ADR-030) are pure transforms in `src/format.ts`, in
+the `FORMATS` map keyed by `FormatCommand`. `format()` and the shortcuts
+(`SHORTCUTS` in `src/element.ts`) both call `runFormat()`, which
+hands the result to `executeFormat()`: maxlength, focus, preview,
+selection, form value, history, `input`. A new command is a new map
+entry plus a row in the README's command table. Like
+`applyListEdit`, `executeFormat()` passes the pre-format selection to
 `history.push()`, so undo restores the selection the user had before
-formatting.
+formatting. It returns `false`, without taking focus, for a result equal
+to the current value.
 
-The `applyFormatting` function is symmetric: it checks if the marker
-already wraps the selection and removes it, or adds it. The link
-shortcut (`Ctrl/Cmd+K`) uses a separate `applyLinkFormat` that
-wraps in `[text](url)` and selects the `url` placeholder.
+The line commands are in `src/line-format.ts`. A `LineMarker` describes
+each one, and its `has` pattern and `LIST` must agree on what a marker
+is, task box included. A list marker goes after the line's indent, to
+keep nesting; `### ` and `> ` go at the line's start. A selection that
+ends at the start of a line does not touch that line.
+
+An edit that can start on an unfocused host must focus it before the
+write. The `focus` listener resets `quietValue` to the current text, so
+focusing afterwards (or letting `restoreCaret()` do it) loses `change`.
+Then store the selection with `setSelection()`: a detached or hidden
+host cannot take focus, and `rememberSelection()` skips it.
+
+An inline toggle looks only at the characters next to the selection, so
+`italic` on the text of `**x**` takes one star off each side.
+
+A transform on whole lines uses `lineStart()` and `lineEnd()` in
+`src/line-format.ts` (`src/format.ts` imports it, so the other way round
+is a cycle). A newline that ends the selection does not select the
+next line, but the new selection keeps it, so that the same command
+again sees the same lines. A transform that must know the block at the
+selection asks `tokenize()`, not the lines around it: the lines between
+two fenced blocks also have a fence above and below. Fences added inside
+a block, or across one end of it, close it early, so `toggleCode()`
+returns the value unchanged there (`cutsBlock()`). An unclosed block's
+token range takes in the blank lines after its code.
 
 ### Tapout port contention
 
@@ -1148,6 +1372,8 @@ bundle through a scratch copy of tapout's `runTestsInBrowser`
 (`node_modules/@substrate-system/tapout/dist/index.js`) that listens on
 port 0 and serves the same `test-runner.html`, with the same failure
 rules. Keep that copy out of the repo, and still finish with `npm test`.
+With a `TAPZERO_NAME_PATTERN`, `#ix-early` stays connected (its own test
+removes it), so a faulty highlighter makes one more error report.
 The `-b firefox` flag can help avoid OOM kills when the system is under
 memory pressure.
 concurrently, one will get `EADDRINUSE`. Kill the other runner or

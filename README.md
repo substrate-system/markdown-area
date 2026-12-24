@@ -40,6 +40,7 @@ never outputs HTML.
 - [Properties](#properties)
 - [Methods](#methods)
   * [Selection](#selection)
+  * [Format commands](#format-commands)
   * [Programmatic changes](#programmatic-changes)
 - [Keyboard](#keyboard)
 - [Events](#events)
@@ -48,6 +49,8 @@ never outputs HTML.
 - [Markdown dialect](#markdown-dialect)
   * [Underline-bold](#underline-bold)
 - [Server rendering](#server-rendering)
+- [Builds](#builds)
+  * [The hydrate build](#the-hydrate-build)
 - [Preact](#preact)
 - [Signals](#signals)
   * [Another signal engine](#another-signal-engine)
@@ -56,6 +59,7 @@ never outputs HTML.
   * [Load ahead of time](#load-ahead-of-time)
   * [Token colors](#token-colors)
   * [Write your own highlighter](#write-your-own-highlighter)
+- [Content Security Policy](#content-security-policy)
 - [CSS](#css)
   * [Import CSS](#import-css)
   * [Span classes](#span-classes)
@@ -89,6 +93,10 @@ have not been verified yet.
 
 The element also works inside a shadow root, in another document such
 as an iframe's, and after it is adopted from one document into another.
+That includes a page served as `application/xhtml+xml`, and a move into
+an XML document and back. Typing needs a document with a window: in one
+made with `document.implementation.createDocument()` you can read and
+write `value`, but nobody can type until the element is back on a page.
 
 ## Getting started
 
@@ -279,6 +287,7 @@ properties do; for example, `area.value = null` empties the element.
 | `setSelectionRange(start, end)` | Select from `start` to `end`. Offsets are clamped to the value length and swapped if reversed. |
 | `select()` | Select the whole value. |
 | `setRangeText(replacement, start?, end?, selectMode?)` | Replace part of the value, like `<textarea>`. Without `start` and `end` it replaces the selection. `selectMode` is `'select'`, `'start'`, `'end'` or `'preserve'` (default). It throws where a `<textarea>` does, including for a `start` without an `end` and an unknown `selectMode`. |
+| `format(command)` | Apply a formatting command to the selection, as a keyboard shortcut does. Returns `true` if the value changed. See [Format commands](#format-commands). |
 | `checkValidity()` | Returns `true` if the value meets its constraints. Always `true` while `disabled` or `readonly`, as with native controls. |
 | `reportValidity()` | Like `checkValidity()`, and shows the browser's validation message when invalid. |
 | `setCustomValidity(message)` | Sets a custom error. An empty string clears it. As on a `<textarea>`, `null`, `undefined` and `0` are converted to strings, so they set a custom error. The message survives removing the element and inserting it again. |
@@ -304,6 +313,50 @@ area.setRangeText('there', area.selectionStart, area.selectionEnd, 'end')
 area.value  // 'hello there'
 area.selectionStart  // 11
 ```
+
+### Format commands
+
+`format(command)` is for toolbar buttons. Where a command has a
+[keyboard shortcut](#keyboard), both run the same code, so a button and
+its shortcut always do the same thing.
+
+| Command | Shortcut | Result |
+| --- | --- | --- |
+| `'bold'` | Ctrl/Cmd+B | Toggle `**strong**` around the selection. |
+| `'italic'` | Ctrl/Cmd+I | Toggle `*emphasis*` around the selection. |
+| `'underline'` | Ctrl/Cmd+U | Toggle `__underline-bold__` around the selection. |
+| `'code'` | | Within one line, toggle `` `code` `` around the selection. Across lines, put the selected lines in a fenced block. If they are a fenced block, or all the code of one, remove its fences. Does nothing when only part of a fenced block is selected, as fences there would break it. |
+| `'link'` | Ctrl/Cmd+K | Wrap the selection as `[text](url)` and select `url`. |
+| `'heading'` | | Toggle `### ` on each line. |
+| `'quote'` | | Toggle `> ` on each line. A blank line gets `>`, so the quote stays one block. |
+| `'unordered-list'` | | Toggle `- ` on each line. |
+| `'ordered-list'` | | Toggle `1. `, `2. ` and so on, counting from 1. |
+| `'task-list'` | | Toggle `- [ ] ` on each line. Removes a checked box too. |
+
+The last five are line commands. They act on every line the selection
+touches, or on the caret's line when nothing is selected. If every one
+of those lines has the marker already, the command removes it.
+Otherwise it adds the marker to the lines without it. A list command
+replaces a different list marker. All but `'quote'` skip blank lines, so
+on a blank line alone they do nothing and `format()` returns `false`.
+
+```js
+boldButton.addEventListener('click', () => {
+    area.format('bold')
+})
+```
+
+The element keeps its selection while the button has focus. After the
+edit it takes focus back and selects the result.
+
+A format counts as a user edit, unlike `setRangeText()`: it is one undo
+step and fires one `input` event. `format()` returns `false` and changes
+nothing while the element is `disabled` or `readonly`, during an IME
+composition, when the added markers would exceed `maxlength`, or when
+the command has nothing to change. An unknown command throws a
+`TypeError`.
+
+TypeScript users can import the `FormatCommand` type.
 
 ### Programmatic changes
 
@@ -435,13 +488,14 @@ area.selectionEnd  // 11
 
 | Event | When |
 | --- | --- |
-| `input` | After every change the user makes: typing, deleting, pasting, a formatting shortcut, list continuation, undo or redo. Also once for each `document.execCommand` edit a page makes. It is a plain bubbling `Event` with the host as target, dispatched after `value` has been updated. It is not an `InputEvent`, so it has no `inputType` or `data`. |
+| `input` | After every change the user makes: typing, deleting, pasting, a formatting shortcut or `format()`, list continuation, undo or redo. Also once for each `document.execCommand` edit a page makes. It is a plain bubbling `Event` with the host as target, dispatched after `value` has been updated. It is not an `InputEvent`, so it has no `inputType` or `data`. |
 | `change` | When the element loses focus after the user changed the value, as on a `<textarea>`: the value differs from what it was before the user's first edit since focus. A script write does not count as a change and does not cancel one the user made. |
 | `markdown-area:submit` | On Ctrl/Cmd+Enter, while the element is editable. Bubbling and cancelable. |
 
 Changes made by script fire no events, not even a direct write to the
-host's children, which the element adopts. The exception is an
-`execCommand` edit (see [Programmatic changes](#programmatic-changes)).
+host's children, which the element adopts. The exceptions are an
+`execCommand` edit (see [Programmatic changes](#programmatic-changes))
+and [`format()`](#format-commands).
 
 ## Forms
 
@@ -558,12 +612,10 @@ marked.parse('__under__ and **bold**')
 ## Server rendering
 
 `MarkdownArea.render()` returns the same markup the browser builds, so
-the styled preview is visible before any JS runs. Import
-`microtags/render-support` once, before the component, then pass the
-default value as `children` and host attributes as `attrs`:
+the styled preview is visible before any JS runs. Pass the default value
+as `children` and host attributes as `attrs`:
 
 ```ts
-import 'microtags/render-support'
 import { MarkdownArea } from '@substrate-system/markdown-area'
 
 const html = MarkdownArea.render({}, {
@@ -584,6 +636,9 @@ The one exception is U+0000, which no HTML text can carry. The server
 writes it as `&#0;`, so it hydrates to U+FFFD, the same character a
 `<textarea>` holding that text gives.
 
+Node and Workers get a [build](#builds) with the server render in it, so
+there is nothing else to import or configure.
+
 When the browser loads the module, the element upgrades in place
 without re-rendering: `value` and `defaultValue` are the server-rendered
 text, and the element becomes editable and joins its form.
@@ -592,6 +647,60 @@ Server-rendered markup is not a form field until the script runs. If
 the form must work without JavaScript, write a
 [fallback textarea](#the-fallback-textarea) instead of calling
 `render()`.
+
+## Builds
+
+The package has three builds behind the same import path. Export
+conditions choose between them, for the default entry and for
+[`/generic`](#another-signal-engine).
+
+| Build | Who gets it | `MarkdownArea.render()` | Format |
+| --- | --- | --- | --- |
+| Server | Node, Workers, and anything that sets no condition below | yes | ESM, CommonJS |
+| Client | bundlers that target the browser (`browser`) | yes | ESM |
+| Hydrate | bundlers told to use it (`hydrate`) | no | ESM |
+
+The server and client builds need no configuration.
+
+### The hydrate build
+
+If the browser never calls `MarkdownArea.render()`, for example because
+every page is rendered on the server, leave the server render code out
+of the browser bundle: add the `hydrate` condition to the bundler
+config. Imports stay as they are. Server-rendered elements upgrade in
+place, and an empty `<markdown-area>` still works.
+
+With Vite 6 or later:
+
+```js
+// vite.config.js
+import { defineConfig, defaultClientConditions } from 'vite'
+
+export default defineConfig({
+    resolve: {
+        conditions: ['hydrate', ...defaultClientConditions]
+    }
+})
+```
+
+The setting replaces Vite's default conditions, so list those too.
+
+With esbuild:
+
+```sh
+esbuild ./src/app.js --bundle --conditions=hydrate --outfile=./public/app.js
+```
+
+Set the condition for the browser bundle only. Server code that is
+bundled with it has no `render()`.
+
+For TypeScript, add `"customConditions": ["hydrate"]` to the
+`compilerOptions` of the browser code. A call to `render()` or
+`renderParts()` is then a type error.
+
+A tool that cannot set a condition can import the build by its own path,
+`@substrate-system/markdown-area/hydrate` or
+`@substrate-system/markdown-area/generic-hydrate`.
 
 ## Preact
 
@@ -785,7 +894,6 @@ available or has failed. It never rejects. Use it before server
 rendering, so the first paint is already highlighted:
 
 ```ts
-import 'microtags/render-support'
 import {
     MarkdownArea,
     useHighlighter
@@ -871,6 +979,27 @@ its parsed text, never by the length of the HTML string.
 
 If `highlight()` throws, the block renders as plain text, the same as
 when it returns `null`.
+
+## Content Security Policy
+
+The element works on a page that enforces
+[Trusted Types](https://developer.mozilla.org/en-US/docs/Web/API/Trusted_Types_API).
+If your policy has only `require-trusted-types-for 'script'`, there is
+nothing to do. If it also restricts policy names with `trusted-types`,
+add `markdown-area`:
+
+```http
+Content-Security-Policy: require-trusted-types-for 'script'; trusted-types markdown-area
+```
+
+The `markdown-area` policy passes the element's own markup through
+unchanged. That markup is the escaped render of the value. The HTML from
+an installed [highlighter](#write-your-own-highlighter) goes through the
+same policy, and is not sanitized.
+
+If the name is not allowed, the element shows its text without the live
+preview. Editing, forms, format commands and undo still work, and an
+error in the console names the policy.
 
 ## CSS
 
@@ -1012,10 +1141,12 @@ component that fails to define leaves the page blank:
 ## Pre-built files
 
 This package exposes minified JS and CSS files too. Copy them to a
-location your web server can serve, then link to them in HTML.
+location your web server can serve, then link to them in HTML. The JS
+files are ES modules, for `<script type="module">` and import maps.
 
 Copy every `.min.js` file into one directory and keep the names.
-`index.min.js` imports the others, which the `min/` entries share.
+`index.min.js` imports the others, which the `min/` entries share. For
+the [hydrate build](#the-hydrate-build), load `hydrate.min.js` instead.
 
 ```sh
 mkdir -p ./public

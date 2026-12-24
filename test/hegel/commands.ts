@@ -1078,8 +1078,14 @@ async function routingCase (tc:hegel.TestCase):Promise<void> {
             // selection (README "Programmatic changes").
             await task()
             press(a, 'z', { ctrlKey:true })
-            assertEqual(stateOf(a), { value:before, start:s, end:e },
-                'one undo restores')
+            // AGENTS.md "Undo history module": a push of the history's
+            // current value is no step. Text put over the same text fires
+            // `input` and leaves nothing to undo, so the host stays as
+            // the edit left it.
+            const restored = got.value === before ?
+                got :
+                { value:before, start:s, end:e }
+            assertEqual(stateOf(a), restored, 'one undo restores')
         }
         inputs.stop()
     } finally {

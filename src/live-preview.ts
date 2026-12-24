@@ -385,19 +385,26 @@ function renderHighlightedFence (
     }
 }
 
-/** The text of `range`, with the parts in `held` drawn as markers. */
+/**
+ * The text of `range`, with the parts in `held` drawn as markers. Each is
+ * a marker of its own, as in a render with no highlighter: two quotes
+ * above the code have two markers side by side on a line.
+ */
 function renderHeld (value:string, range:Range, held:Range[]):string {
     const parts:string[] = []
     let cursor = range.start
-    for (const piece of without(range, held)) {
-        if (cursor < piece.start) {
-            parts.push(markerSpan(value.slice(cursor, piece.start)))
+    for (const marker of [...held].sort((a, b) => a.start - b.start)) {
+        const start = Math.max(marker.start, cursor)
+        const end = Math.min(marker.end, range.end)
+        if (start >= end) continue
+        if (cursor < start) {
+            parts.push(escapeHtml(value.slice(cursor, start)))
         }
-        parts.push(escapeHtml(value.slice(piece.start, piece.end)))
-        cursor = piece.end
+        parts.push(markerSpan(value.slice(start, end)))
+        cursor = end
     }
     if (cursor < range.end) {
-        parts.push(markerSpan(value.slice(cursor, range.end)))
+        parts.push(escapeHtml(value.slice(cursor, range.end)))
     }
     return parts.join('')
 }

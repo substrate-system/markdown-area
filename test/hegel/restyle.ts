@@ -1068,7 +1068,10 @@ async function resetCase (tc:TC):Promise<void> {
     const form = makeForm()
     let el:Host|null = null
     try {
-        const d = tc.draw(markdownLF, 'default')
+        // The HTML parser drops U+0000 from a host's children and reads
+        // it as U+FFFD in a textarea, so no default from markup holds one
+        // and the twin could not agree on it.
+        const d = tc.draw(markdownLF, 'default').replace(/\0/g, '')
         el = await makeHost('name="f"', form, escapeHtml(d))
         form.insertAdjacentHTML('beforeend',
             `<textarea name="t">${escapeHtml(d)}</textarea>`)

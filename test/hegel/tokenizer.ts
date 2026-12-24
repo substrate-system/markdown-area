@@ -45,6 +45,12 @@ import {
 } from './_generators.js'
 
 declare const performance:{ now():number }
+declare const process:{
+    cpuUsage(since?:{ user:number, system:number }):{
+        user:number;
+        system:number;
+    };
+}
 
 // ---------------------------------------------------------------------
 // Helpers
@@ -744,8 +750,36 @@ test('render-total-on-hostile-input (scale probe: nesting depth ' +
     }
 })
 
-/** One render (and re-render) this slow is a failure. */
+/**
+ * A render this slow is the last one tried, so a superlinear shape cannot
+ * hang the suite.
+ */
 const SLOW_RENDER_MS = 2000
+
+/**
+ * A render this quick is not judged for growth: a ratio of two times
+ * this short is mostly noise.
+ */
+const QUICK_RENDER_MS = 200
+
+/**
+ * Time at 4n over time at n that still counts as linear. Looser than
+ * LINEAR_RATIO, as a clock is not exact: on a busy machine the linear
+ * shapes measured 3.1-5.9, and the quadratic list item 15.6.
+ */
+const LINEAR_TIME_RATIO = 8
+
+/**
+ * Milliseconds of processor time `fn` takes. The wall clock also counts
+ * the time this process waits its turn, and on a busy machine the same
+ * render takes anywhere from one to four times as long by it.
+ */
+function cpuMs (fn:() => void):number {
+    const before = process.cpuUsage()
+    fn()
+    const { user, system } = process.cpuUsage(before)
+    return (user + system) / 1000
+}
 
 const LONG_SHAPES:[string, string][] = [
     ['plain words', 'word '],
@@ -778,6 +812,11 @@ test('render-total-on-hostile-input (scale probe: values up to 1 MB)',
 interface Outcome {
     size:number;
     ms:number;
+    /**
+     * The time at `size` over the time at a quarter of it. Not set if
+     * the shape was too slow to reach three sizes.
+     */
+    growth?:number;
     error?:string;
 }
 
@@ -791,38 +830,71 @@ const outcomes = new Map<string, Outcome>()
 function renderUpTo (name:string, unit:string):Outcome {
     const cached = outcomes.get(name)
     if (cached) return cached
+    const build = (size:number):string => {
+        const v = unit.repeat(Math.ceil(size / unit.length))
+        if (name === 'fence body') return '```js\n' + v + '```'
+        if (name === 'table rows') return '| a | b |\n| - | - |\n' + v
+        if (name === 'one long list item') return '- a\n' + v
+        return v
+    }
+    const render = (v:string):number => cpuMs(() => {
+        const segments = renderSegments(v)
+        const edited = v.slice(0, v.length >> 1) + 'x' +
+            v.slice(v.length >> 1)
+        rerenderSegments(v, segments, edited)
+    })
+    const sizes:number[] = []
+    const times:number[] = []
     let outcome:Outcome = { size:0, ms:0 }
     for (let size = 62_500; size <= 1_000_000; size *= 2) {
-        let v = unit.repeat(Math.ceil(size / unit.length))
-        if (name === 'fence body') v = '```js\n' + v + '```'
-        if (name === 'table rows') v = '| a | b |\n| - | - |\n' + v
-        if (name === 'one long list item') v = '- a\n' + v
-        const t0 = performance.now()
+        const v = build(size)
+        let ms:number
         try {
-            const segments = renderSegments(v)
-            const edited = v.slice(0, v.length >> 1) + 'x' +
-                v.slice(v.length >> 1)
-            rerenderSegments(v, segments, edited)
+            ms = render(v)
         } catch (err) {
             outcome = { size:v.length, ms:0, error:String(err) }
             break
         }
-        outcome = { size:v.length, ms:performance.now() - t0 }
-        if (outcome.ms > SLOW_RENDER_MS) break
+        sizes.push(size)
+        times.push(ms)
+        outcome = { size:v.length, ms }
+        if (ms > SLOW_RENDER_MS) break
+    }
+    if (!outcome.error && times.length >= 3) {
+        let large = times[times.length - 1]
+        let small = times[times.length - 3]
+        if (large > LINEAR_TIME_RATIO * small) {
+            // Other work on the machine only ever adds time, so the
+            // lower of two measurements is the better one.
+            large = Math.min(large, render(build(sizes[sizes.length - 1])))
+            small = Math.min(small, render(build(sizes[sizes.length - 3])))
+        }
+        outcome.growth = large / small
     }
     outcomes.set(name, outcome)
     return outcome
 }
 
-test('full-render-scales-on-hostile-large-input (scale probe: values ' +
-    'up to 1 MB render and re-render within the time bound)', t => {
+// Growth, not a time limit: how long 1 MB takes depends on the machine
+// and on what else it is doing, but four times the input taking far more
+// than four times as long does not. The work counters below cannot see
+// time spent inside a string or regex built-in, so this probe stays.
+test('full-render-scales-on-hostile-large-input (scale probe: render ' +
+    'and re-render time grows near-linearly up to 1 MB)', t => {
     for (const [name, unit] of LONG_SHAPES) {
-        const { size, ms, error } = renderUpTo(name, unit)
+        const { size, ms, growth, error } = renderUpTo(name, unit)
         if (error) continue
-        t.ok(
-            ms <= SLOW_RENDER_MS,
-            `${name}: ${size} chars in ${ms.toFixed(0)}ms`
-        )
+        const took = `${name}: ${size} chars in ${ms.toFixed(0)}ms`
+        if (ms <= QUICK_RENDER_MS) {
+            t.ok(true, took)
+        } else if (growth === undefined) {
+            t.fail(`${took}, too slow to measure growth`)
+        } else {
+            t.ok(
+                growth <= LINEAR_TIME_RATIO,
+                `${took}, ${growth.toFixed(1)}x a quarter of it`
+            )
+        }
     }
 })
 
@@ -988,15 +1060,14 @@ test('full-render-scales-on-hostile-large-input (scale probe: ' +
         // output explodes cannot run the process out of memory.
         for (let d = 25; d <= 1600 && !failure; d *= 2) {
             const v = build(d)
-            const t0 = performance.now()
-            let html:string
+            let html = ''
+            let ms:number
             try {
-                html = renderPreview(v)
+                ms = cpuMs(() => { html = renderPreview(v) })
             } catch (err) {
                 failure = `depth ${d}: threw ${String(err)}`
                 break
             }
-            const ms = performance.now() - t0
             last = `depth ${d}: ${v.length} chars -> ${html.length} ` +
                 `in ${ms.toFixed(0)}ms`
             if (html.length > MAX_BLOWUP * v.length + 1000) {

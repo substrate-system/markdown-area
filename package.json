@@ -5,14 +5,94 @@
   "type": "module",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
+      "workerd": {
+        "import": {
+          "types": "./dist/server.d.ts",
+          "default": "./dist/server.js"
+        },
+        "require": {
+          "types": "./dist/server.d.cts",
+          "default": "./dist/server.cjs"
+        }
+      },
+      "hydrate": {
+        "types": "./dist/hydrate.d.ts",
+        "default": "./dist/hydrate.js"
+      },
+      "browser": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "node": {
+        "import": {
+          "types": "./dist/server.d.ts",
+          "default": "./dist/server.js"
+        },
+        "require": {
+          "types": "./dist/server.d.cts",
+          "default": "./dist/server.cjs"
+        }
+      },
+      "import": {
+        "types": "./dist/server.d.ts",
+        "default": "./dist/server.js"
+      },
+      "require": {
+        "types": "./dist/server.d.cts",
+        "default": "./dist/server.cjs"
+      }
+    },
+    "./generic": {
+      "workerd": {
+        "import": {
+          "types": "./dist/generic-server.d.ts",
+          "default": "./dist/generic-server.js"
+        },
+        "require": {
+          "types": "./dist/generic-server.d.cts",
+          "default": "./dist/generic-server.cjs"
+        }
+      },
+      "hydrate": {
+        "types": "./dist/generic-hydrate.d.ts",
+        "default": "./dist/generic-hydrate.js"
+      },
+      "browser": {
+        "types": "./dist/generic.d.ts",
+        "default": "./dist/generic.js"
+      },
+      "node": {
+        "import": {
+          "types": "./dist/generic-server.d.ts",
+          "default": "./dist/generic-server.js"
+        },
+        "require": {
+          "types": "./dist/generic-server.d.cts",
+          "default": "./dist/generic-server.cjs"
+        }
+      },
+      "import": {
+        "types": "./dist/generic-server.d.ts",
+        "default": "./dist/generic-server.js"
+      },
+      "require": {
+        "types": "./dist/generic-server.d.cts",
+        "default": "./dist/generic-server.cjs"
+      }
     },
     "./css": "./dist/index.css",
     "./min/css": "./dist/index.min.css",
     "./min/*": {
-      "import": "./dist/*.min.js",
-      "require": "./dist/*.min.cjs"
+      "import": "./dist/*.min.js"
+    },
+    "./index": {
+      "import": "./dist/index.js"
+    },
+    "./hydrate": {
+      "import": "./dist/hydrate.js"
+    },
+    "./generic-hydrate": {
+      "import": "./dist/generic-hydrate.js"
     },
     "./*": {
       "import": "./dist/*.js",
@@ -36,6 +116,8 @@
     "test:browser": "esbuild ./test/index.ts --bundle --loader:.css=text | node ./scripts/tapout.mjs -t 60000",
     "test:preact": "esbuild ./test/preact.ts --bundle --loader:.css=text | node ./scripts/tapout.mjs -t 60000",
     "test:generic": "esbuild ./test/generic.ts --bundle --loader:.css=text | node ./scripts/tapout.mjs -t 60000",
+    "test:hydrate": "npm run build >/dev/null && node ./test/build-hydrate.mjs | node ./scripts/tapout.mjs -t 60000",
+    "test:pages": "node ./test/build-pages.mjs | node ./scripts/tapout.mjs -t 60000",
     "test:tokenizer": "npx esbuild ./test/tokenizer.ts --bundle --format=cjs --platform=node --loader:.css=empty | node -",
     "test:live-preview": "npx esbuild ./test/live-preview.ts --bundle --format=cjs --platform=node --loader:.css=empty | node -",
     "test:ssr": "npx esbuild ./test/ssr.ts --bundle --format=cjs --platform=node --loader:.css=empty | node -",
@@ -44,15 +126,15 @@
     "test:hegel:node": "npm run build >/dev/null && esbuild ./test/hegel/node.ts --bundle --format=esm --platform=node --external:@hegeldev/hegel --loader:.css=empty | node --input-type=module -",
     "test:hegel:browser": "node ./test/hegel/build-browser.mjs ./test/hegel/browser.ts | node ./scripts/tapout.mjs -t 14400000",
     "test:hegel": "npm run test:hegel:node; n=$?; npm run test:hegel:browser && exit $n",
-    "test": "npm run test:types && npm run test:tokenizer && npm run test:live-preview && npm run test:history && npm run test:ssr && npm run test:dist && npm run test:browser && npm run test:preact && npm run test:generic",
+    "test": "npm run test:types && npm run test:tokenizer && npm run test:live-preview && npm run test:history && npm run test:ssr && npm run test:dist && npm run test:browser && npm run test:preact && npm run test:generic && npm run test:hydrate && npm run test:pages",
     "build-css": "lightningcss --nesting src/index.css -o dist/index.css",
     "build-css:min": "lightningcss --nesting --minify src/index.css -o dist/index.min.css",
     "build-cjs": "node ./scripts/build-cjs.mjs",
-    "build-cjs:min": "node ./scripts/build-cjs.mjs --min",
     "build-esm": "esbuild src/*.ts --format=esm --metafile=dist/meta.json --keep-names --tsconfig=tsconfig.build.json --outdir=./dist --sourcemap && tsc --emitDeclarationOnly --project tsconfig.build.json --outDir dist",
-    "build-esm:min": "esbuild ./src/*.ts --format=esm --keep-names --bundle --splitting --tsconfig=tsconfig.build.json --minify --out-extension:.js=.min.js --outdir=./dist --sourcemap",
+    "build-cts": "node ./scripts/build-cts.mjs",
+    "build-esm:min": "esbuild $(ls ./src/*.ts | grep -v server.ts) --format=esm --keep-names --bundle --splitting --tsconfig=tsconfig.build.json --minify --out-extension:.js=.min.js --outdir=./dist --sourcemap",
     "build-example": "mkdir -p ./public && rm -rf ./public/* && NODE_ENV=development vite --mode staging --base=\"/markdown-area\" build",
-    "build": "mkdir -p ./dist && rm -rf ./dist/* && npm run build-cjs && npm run build-esm && npm run build-esm:min && npm run build-cjs:min && npm run build-css && npm run build-css:min",
+    "build": "mkdir -p ./dist && rm -rf ./dist/* && npm run build-cjs && npm run build-esm && npm run build-cts && npm run build-esm:min && npm run build-css && npm run build-css:min",
     "start": "vite",
     "toc": "markdown-toc --maxdepth 3 -i README.md",
     "preversion": "npm run lint && stylelint src/*.css",
@@ -61,7 +143,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
-    "@preact/signals": "^2.12.0",
+    "@preact/signals-core": "^1.15.0",
     "marked": "~18.3.0",
     "microtags": "^0.1.12"
   },
@@ -70,9 +152,10 @@
     "@hegeldev/hegel": "^0.6.6",
     "@nichoth/microtask": "^0.0.6",
     "@nichoth/review": "^0.0.7",
+    "@preact/signals": "^2.12.0",
     "@substrate-system/debug": "^0.9.60",
     "@substrate-system/dom": "^0.1.17",
-    "@substrate-system/redeye": "^0.1.11",
+    "@substrate-system/redeye": "^0.1.13",
     "@substrate-system/tapout": "^0.0.37",
     "@substrate-system/tapzero": "^0.10.18",
     "@types/node": "^26.6.12",

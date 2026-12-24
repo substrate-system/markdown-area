@@ -200,7 +200,7 @@ export function patchHost (
         const fromBack = segments.length - i
         if (known && i < prefix) return known[i]
         if (known && fromBack <= suffix) return known[known.length - fromBack]
-        const { content } = parseMarkup(host.ownerDocument, segment.html)
+        const { content } = parseMarkup(segment.html)
         return (content.textContent ?? '').length
     })
     measured.set(next, lengths)
@@ -250,7 +250,7 @@ export function patchHost (
     const markup = segments.slice(from, to).map(s => s.html).join('')
     // Highlighter output need not be escaped the way the serializer
     // escapes, so compare against the parsed markup.
-    const parsed = parseMarkup(host.ownerDocument, markup)
+    const parsed = parseMarkup(markup)
     // An empty Text node serializes to nothing, so it is checked apart.
     const current = range.cloneContents()
     if (
@@ -277,14 +277,88 @@ function hasEmptyText (root:Node):boolean {
     return false
 }
 
+// TypeScript's DOM types have no Trusted Types, so these are local.
+interface MarkupPolicy {
+    createHTML(markup:string):unknown;
+}
+interface PolicyFactory {
+    createPolicy(
+        name:string,
+        rules:{ createHTML:(markup:string) => string },
+    ):MarkupPolicy;
+}
+
+const POLICY_NAME = 'markdown-area'
+
+// `undefined` until first needed, `null` on a page with no Trusted Types
+// or one that refused the policy.
+let policy:MarkupPolicy|null|undefined
+let refused = false
+
+/**
+ * The page's Trusted Types policy for the element's markup. Made on
+ * first use, as this module loads in Node too, and only once, as a page
+ * can refuse a second policy of the same name. It returns its input on
+ * purpose: the markup is a render of the value, already escaped
+ * (ADR-027). A page that does not list the name refuses the policy, and
+ * that is reported here, once.
+ */
+function markupPolicy ():MarkupPolicy|null {
+    if (policy !== undefined) return policy
+    const factory = (globalThis as { trustedTypes?:PolicyFactory })
+        .trustedTypes
+    try {
+        policy = factory ?
+            factory.createPolicy(POLICY_NAME, {
+                createHTML:markup => markup,
+            }) :
+            null
+    } catch (cause) {
+        policy = null
+        refused = true
+        reportError(new Error(
+            `The page refused the Trusted Types policy "${POLICY_NAME}", ` +
+            'so markdown areas show their text without the live preview. ' +
+            `Add ${POLICY_NAME} to the trusted-types directive of the ` +
+            'Content-Security-Policy.',
+            { cause },
+        ))
+    }
+    return policy
+}
+
+/**
+ * Whether markup can be parsed on this page. False once the page has
+ * refused the policy; the host then shows its text plain.
+ */
+export function markupAllowed ():boolean {
+    markupPolicy()
+    return !refused
+}
+
+/** `markup` as the page's policy requires it for an HTML sink. */
+function trusted (markup:string):string {
+    const made = markupPolicy()
+    // A `TrustedHTML` object where there is a policy.
+    return made ? made.createHTML(markup) as string : markup
+}
+
+// Made on first use, as this module loads in Node too.
+let inert:Document|undefined
+
 /**
  * Parse `markup` in a `<template>`, keeping U+0000. The HTML parser
- * drops it from text (and reads `&#0;` as U+FFFD), so a character the
- * markup does not use stands in for it while parsing.
+ * drops that character from text (and reads `&#0;` as U+FFFD), so one
+ * the markup does not use stands in for it while parsing.
+ *
+ * The template is made in an inert HTML document of the element's own
+ * realm, not in the host's document: in an XML document, `innerHTML` is
+ * parsed as XML and a `template` need not be an HTML one.
  */
-function parseMarkup (doc:Document, markup:string):HTMLTemplateElement {
-    const template = doc.createElement('template')
-    template.innerHTML = markup
+function parseMarkup (markup:string):HTMLTemplateElement {
+    inert ??= document.implementation.createHTMLDocument('')
+    const template = inert.createElement('template')
+    template.innerHTML = trusted(markup)
     if (!markup.includes('\0')) return template
 
     // Look in the parsed text too: an entity can spell the stand-in.
@@ -292,9 +366,12 @@ function parseMarkup (doc:Document, markup:string):HTMLTemplateElement {
     let code = 0xe000
     while (used.includes(String.fromCharCode(code))) code++
     const standIn = String.fromCharCode(code)
-    template.innerHTML = markup.replaceAll('\0', standIn)
+    template.innerHTML = trusted(markup.replaceAll('\0', standIn))
 
-    const texts = doc.createTreeWalker(template.content, NodeFilter.SHOW_TEXT)
+    const texts = inert.createTreeWalker(
+        template.content,
+        NodeFilter.SHOW_TEXT,
+    )
     while (texts.nextNode()) {
         const text = texts.currentNode as Text
         text.data = text.data.replaceAll(standIn, '\0')

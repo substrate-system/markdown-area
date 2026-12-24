@@ -61,3 +61,9 @@ function must do the same.
 The component module is importable in both browser and Node
 environments. It sits in `dependencies`, not `devDependencies`, so
 server applications get it transitively.
+
+## Update 2026-12-22: no manual render support import
+
+For `<markdown-area>`, the builds that have `render` register
+`microtags/render-support` themselves, so server code imports only the
+component. See [ADR-031](ADR-031-server-client-hydrate-builds.md).
