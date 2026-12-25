@@ -1,5 +1,10 @@
 import type { Segment } from './live-preview.js'
 import {
+    implementationOf,
+    newRange,
+    newTextWalker,
+} from './document-members.js'
+import {
     contentEnd,
     findBoundary,
     keepCaret,
@@ -243,7 +248,7 @@ export function patchHost (
     if (start.node === host && start.offset > last) start.offset = last
     if (end.node === host && end.offset > last) end.offset = last
 
-    const range = host.ownerDocument.createRange()
+    const range = newRange(host.ownerDocument)
     range.setStart(start.node, start.offset)
     range.setEnd(end.node, end.offset)
 
@@ -267,10 +272,7 @@ export function patchHost (
 
 /** Whether a Text node under `root` has no characters. */
 function hasEmptyText (root:Node):boolean {
-    const walker = root.ownerDocument!.createTreeWalker(
-        root,
-        NodeFilter.SHOW_TEXT,
-    )
+    const walker = newTextWalker(root.ownerDocument!, root)
     while (walker.nextNode()) {
         if ((walker.currentNode as Text).length === 0) return true
     }
@@ -302,13 +304,17 @@ let refused = false
  * purpose: the markup is a render of the value, already escaped
  * (ADR-027). A page that does not list the name refuses the policy, and
  * that is reported here, once.
+ *
+ * An element with the id `trustedTypes` fills that name in a browser
+ * without Trusted Types, so only an object with a `createPolicy` method
+ * counts as the factory.
  */
 function markupPolicy ():MarkupPolicy|null {
     if (policy !== undefined) return policy
     const factory = (globalThis as { trustedTypes?:PolicyFactory })
         .trustedTypes
     try {
-        policy = factory ?
+        policy = typeof factory?.createPolicy === 'function' ?
             factory.createPolicy(POLICY_NAME, {
                 createHTML:markup => markup,
             }) :
@@ -356,7 +362,7 @@ let inert:Document|undefined
  * parsed as XML and a `template` need not be an HTML one.
  */
 function parseMarkup (markup:string):HTMLTemplateElement {
-    inert ??= document.implementation.createHTMLDocument('')
+    inert ??= implementationOf(document).createHTMLDocument('')
     const template = inert.createElement('template')
     template.innerHTML = trusted(markup)
     if (!markup.includes('\0')) return template

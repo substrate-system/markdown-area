@@ -40,6 +40,7 @@ template-only scaffold decision, removed) is absent.
 | [ADR-030](ADR-030-format-command-api.md) | A public format command API, shared with the keyboard shortcuts | 2026-12-22 |
 | [ADR-031](ADR-031-server-client-hydrate-builds.md) | Server, client and hydrate builds through export conditions (amends ADR-007, ADR-010, ADR-011) | 2026-12-22 |
 | [ADR-032](ADR-032-trusted-types-policy-and-inert-parse.md) | A Trusted Types policy, and markup parsed in an inert HTML document | 2026-12-23 |
+| [ADR-033](ADR-033-document-members-from-the-prototype.md) | Read the members of a document from the prototype | 2026-12-25 |
 
 These describe `microtags` `^0.1.12`. That version is required, not
 incidental: 0.1.4 is the first version whose `setup()` skips

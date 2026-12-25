@@ -83,10 +83,15 @@ document.addEventListener('securitypolicyviolation', function (event) {
 });
 `
 
-// After the body is parsed, before the element is defined.
+// After the body is parsed, before the element is defined. A named
+// element in the body can shadow a member of `document`, so the method
+// comes from the prototype.
 const SNAPSHOT = `
 window.__parsed = {};
-document.querySelectorAll('markdown-area[id]').forEach(function (host) {
+Document.prototype.querySelectorAll.call(
+    document,
+    'markdown-area[id]'
+).forEach(function (host) {
     var nodes = [];
     (function walk (node) {
         node.childNodes.forEach(function (child) {
@@ -170,7 +175,9 @@ export async function openPage (options:PageOptions = {}):Promise<FixturePage> {
         get errors () { return [...errors] },
         get violations () { return [...violations] },
         host (id:string):MdArea {
-            return doc.getElementById(id) as MdArea
+            // From the prototype: a named element can shadow it.
+            return Document.prototype.getElementById
+                .call(doc, id) as MdArea
         },
         parsed (id:string):Node[] {
             return parsed[id] ?? []
@@ -181,12 +188,23 @@ export async function openPage (options:PageOptions = {}):Promise<FixturePage> {
 
 /** Type into the page's focused host, as a keystroke would. */
 export function typeText (page:FixturePage, text:string):void {
-    nativeExec.call(page.doc, 'insertText', false, text)
+    typeInto(page.doc, text)
+}
+
+/**
+ * Type into the focused host of `doc`, as a keystroke would. For a host
+ * moved into another document than its page's, an iframe's.
+ */
+export function typeInto (doc:Document, text:string):void {
+    nativeExec.call(doc, 'insertText', false, text)
 }
 
 /** Undo one step on the host. */
 export function undo (host:MdArea):void {
-    const win = host.ownerDocument.defaultView as Window&typeof globalThis
+    // The prototype's getter: a named element can shadow `defaultView`.
+    const win = Object
+        .getOwnPropertyDescriptor(Document.prototype, 'defaultView')!
+        .get!.call(host.ownerDocument) as Window&typeof globalThis
     host.dispatchEvent(new win.InputEvent('beforeinput', {
         inputType:'historyUndo',
         bubbles:true,

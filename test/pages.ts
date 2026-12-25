@@ -12,6 +12,7 @@ import {
     nextFrame,
     nextTask,
     sameAsTwin,
+    typeInto,
     typeText,
     undo,
     type FixturePage,
@@ -966,4 +967,393 @@ onRefusingPage(
         t.equal(host.selectionStart, 4, 'the caret is after it')
     },
     'xhtml'
+)
+
+/**
+ * Register a test on a page whose named elements shadow members of
+ * `document`, beside a twin on a plain page. Neither page may report an
+ * error. Read no member of `page.doc` in a case: it can be an element.
+ */
+function onShadowedPage (
+    what:string,
+    /** Markup in front of the body, on the page only. */
+    shadow:string,
+    body:string,
+    run:(
+        t:Test,
+        page:FixturePage,
+        twin:FixturePage
+    ) => void|Promise<void>,
+    before?:string
+):void {
+    test(`Shadowed: ${what}`, async t => {
+        const page = await openPage({ body:shadow + body, before })
+        try {
+            const twin = await openPage({ body })
+            try {
+                await run(t, page, twin)
+                t.deepEqual(page.errors, [], 'no errors')
+                t.deepEqual(twin.errors, [], 'no errors on the twin')
+            } finally {
+                twin.close()
+            }
+        } finally {
+            page.close()
+        }
+    })
+}
+
+const ONE_HOST = '<markdown-area id="a">one</markdown-area>'
+
+onShadowedPage(
+    'the parsed nodes are recorded',
+    '<img name="querySelectorAll">',
+    ONE_HOST,
+    (t, page, twin) => {
+        const nodes = page.parsed('a')
+        t.equal(nodes.length, 1, 'the parser made one node')
+        t.equal(nodes[0]?.nodeType, 3, 'it is a text node')
+        t.equal(page.host('a').value, twin.host('a').value,
+            'the twin has the same value')
+    }
+)
+
+onShadowedPage(
+    'a host is found by its id',
+    '<img name="getElementById">',
+    ONE_HOST,
+    (t, page, twin) => {
+        const host = page.host('a')
+        t.equal(host.localName, 'markdown-area', 'it is the markdown area')
+        t.equal(host.value, 'one', 'it has the default value')
+        t.equal(host.value, twin.host('a').value,
+            'the twin has the same value')
+    }
+)
+
+onShadowedPage(
+    'a typed edit is undone',
+    '<img name="defaultView">',
+    ONE_HOST,
+    async (t, page, twin) => {
+        for (const each of [twin, page]) {
+            const host = each.host('a')
+            host.focus()
+            host.setSelectionRange(3, 3)
+            await nextTask()
+            typeText(each, ' two')
+            t.equal(host.value, 'one two', 'the edit is in the value')
+
+            undo(host)
+            t.equal(host.value, 'one', 'undo brings the value back')
+        }
+        t.equal(page.host('a').value, twin.host('a').value,
+            'the twin has the same value')
+    }
+)
+
+// An `id` fills a global the browser does not have. Chromium has Trusted
+// Types, so the page deletes them first; the twin keeps the real ones.
+onShadowedPage(
+    'an element with the id "trustedTypes" is no policy factory',
+    '<div id="trustedTypes"></div>',
+    '<markdown-area id="a">hello **bold**\n- item</markdown-area>',
+    async (t, page, twin) => {
+        const named = (page.win as unknown as { trustedTypes?:Node })
+            .trustedTypes
+        t.equal(named?.nodeType, 1, 'the page finds the element')
+
+        const host = page.host('a')
+        const other = twin.host('a')
+        sameAsTwin(t, host, other, 'default value')
+
+        host.value = other.value = 'a **b**\n'
+        await nextFrame()
+        sameAsTwin(t, host, other, 'after a value write')
+    },
+    'delete window.trustedTypes;'
+)
+
+const NAMED_HOST = '<form><markdown-area id="a" name="note">' +
+    'one **two**</markdown-area></form>'
+
+/** What a page can read of a host after a step. */
+interface HostState {
+    step:string;
+    value:string;
+    start:number|null;
+    end:number|null;
+}
+
+/** Put the caret at the end of the host's value, as a user would. */
+async function caretToEnd (host:MdArea):Promise<void> {
+    host.focus()
+    host.setSelectionRange(host.value.length, host.value.length)
+    await nextTask()
+}
+
+/** Check the host's value after each step, and keep what it shows. */
+function recordSteps (t:Test, host:MdArea, name:string):{
+    states:HostState[];
+    done:(step:string, value:string) => void;
+} {
+    const states:HostState[] = []
+    const done = (step:string, value:string) => {
+        t.equal(host.value, value, `${name}, ${step}: the value`)
+        states.push({
+            step,
+            value:host.value,
+            start:host.selectionStart,
+            end:host.selectionEnd
+        })
+    }
+    return { states, done }
+}
+
+/** Insert three lines with the `execCommand` a script in `win` calls. */
+function insertLines (win:Window&typeof globalThis, doc:Document):void {
+    win.Document.prototype.execCommand
+        .call(doc, 'insertText', false, 'a\nb\nc')
+}
+
+/**
+ * Use the one host of `NAMED_HOST` in each way a writer or a page does,
+ * and return its state after each step. It reads no member of
+ * `page.doc`, as every one of them can be an element.
+ */
+async function driveHost (
+    t:Test,
+    page:FixturePage,
+    name:string
+):Promise<HostState[]> {
+    const host = page.host('a')
+    const { states, done } = recordSteps(t, host, name)
+
+    t.equal(typeof host.format, 'function', `${name}: it has format`)
+    t.equal(typeof host.setSelectionRange, 'function',
+        `${name}: it has setSelectionRange`)
+    done('default value', 'one **two**')
+
+    host.value = 'word'
+    done('value write', 'word')
+
+    host.focus()
+    host.setSelectionRange(0, 4)
+    await nextTask()
+    t.equal(host.format('bold'), true, `${name}: the command ran`)
+    done('format', '**word**')
+
+    await caretToEnd(host)
+    const events = inputs(host)
+    typeText(page, ' x')
+    t.equal(events.length, 1, `${name}: typing fires one input`)
+    done('typing', '**word** x')
+
+    // The page's own `execCommand`, so a script edit, not a keystroke.
+    await caretToEnd(host)
+    events.length = 0
+    insertLines(page.win, page.doc)
+    t.equal(events.length, 1, `${name}: a script edit fires one input`)
+    done('script edit', '**word** xa\nb\nc')
+
+    undo(host)
+    done('undo', '**word** x')
+
+    const parent = host.parentNode as Node
+    host.remove()
+    await nextTask()
+    parent.appendChild(host)
+    await nextFrame()
+    await caretToEnd(host)
+    typeText(page, '!')
+    done('typing after a removal', '**word** x!')
+
+    const form = host.closest('form') as HTMLFormElement
+    t.equal(new page.win.FormData(form).get('note'), host.value,
+        `${name}: the form has the value`)
+    done('form data', '**word** x!')
+    return states
+}
+
+/**
+ * Move the one host of `NAMED_HOST` into an iframe on its page and back,
+ * edit it in both places, and return its state after each step.
+ */
+async function moveHost (
+    t:Test,
+    page:FixturePage,
+    name:string
+):Promise<HostState[]> {
+    const host = page.host('a')
+    const { states, done } = recordSteps(t, host, name)
+    const events = inputs(host)
+    const parent = host.parentNode as Node
+
+    const iframe = Document.prototype.createElement
+        .call(page.doc, 'iframe') as HTMLIFrameElement
+    parent.parentNode!.appendChild(iframe)
+    const inner = iframe.contentDocument as Document
+    const innerWin = iframe.contentWindow as Window&typeof globalThis
+
+    inner.body.appendChild(host)
+    await nextFrame()
+    await caretToEnd(host)
+    typeInto(inner, ' in')
+    t.equal(events.length, 1, `${name}, in the iframe: typing is one input`)
+    done('typing in the iframe', 'one **two** in')
+
+    await caretToEnd(host)
+    events.length = 0
+    insertLines(innerWin, inner)
+    t.equal(events.length, 1,
+        `${name}, in the iframe: a script edit is one input`)
+    done('script edit in the iframe', 'one **two** ina\nb\nc')
+
+    parent.appendChild(host)
+    await nextFrame()
+    await caretToEnd(host)
+    events.length = 0
+    typeText(page, ' out')
+    t.equal(events.length, 1, `${name}, moved back: typing is one input`)
+    done('typing after the move back', 'one **two** ina\nb\nc out')
+
+    await caretToEnd(host)
+    events.length = 0
+    insertLines(page.win, page.doc)
+    t.equal(events.length, 1,
+        `${name}, moved back: a script edit is one input`)
+    done('script edit after the move back',
+        'one **two** ina\nb\nc outa\nb\nc')
+    return states
+}
+
+/** Drive the twin, then the page, and compare them after each step. */
+async function worksAsTwin (
+    t:Test,
+    page:FixturePage,
+    twin:FixturePage,
+    drive = driveHost
+):Promise<void> {
+    const expected = await drive(t, twin, 'twin')
+    const actual = await drive(t, page, 'page')
+    t.equal(actual.length, expected.length, 'the page took every step')
+    for (const [i, state] of expected.entries()) {
+        t.deepEqual(actual[i], state, `${state.step}: as on the twin`)
+    }
+
+    await nextFrame()
+    sameAsTwin(t, page.host('a'), twin.host('a'), 'at the end')
+}
+
+/** Markup whose element shadows the member of `document` it names. */
+const SHADOWS = [
+    '<img name="createRange">',
+    '<img name="addEventListener">',
+    '<object id="createRange"></object>',
+    '<img name="implementation">',
+    '<img name="createTreeWalker">',
+    '<img name="createElementNS">',
+    '<img name="removeEventListener">',
+    '<img name="getSelection">',
+    '<iframe name="defaultView"></iframe>',
+    '<img name="defaultView">',
+    '<img name="activeElement">'
+]
+
+for (const shadow of SHADOWS) {
+    onShadowedPage(
+        `the host works beside ${shadow}`,
+        shadow,
+        NAMED_HOST,
+        worksAsTwin
+    )
+}
+
+// Shadows every member of `document`, so also one that `src/` starts to
+// use later. The script takes what it needs before the first image, and
+// adds the images to the body, outside the host's form.
+const EVERY_MEMBER = `<script>(function () {
+    var make = Document.prototype.createElement;
+    var body = document.body;
+    var names = Object.getOwnPropertyNames(Object.prototype);
+    for (var key in document) names.push(key);
+    names.forEach(function (name) {
+        var img = make.call(document, 'img');
+        img.setAttribute('name', name);
+        body.appendChild(img);
+    });
+})();</script>`
+
+/** Check that the page shadows what `EVERY_MEMBER` says it does. */
+function shadowsEveryMember (t:Test, page:FixturePage):void {
+    const members = page.doc as unknown as Record<string, Element>
+    const names = ['createRange', 'getSelection', 'addEventListener', 'body']
+    for (const name of names) {
+        t.equal(members[name].nodeType, 1, `${name} is an element`)
+        t.equal(members[name].localName, 'img', `${name} is an image`)
+    }
+    const images = Document.prototype.querySelectorAll
+        .call(page.doc, 'img[name]')
+    t.ok(images.length > 250, 'the page has an image for each member')
+}
+
+onShadowedPage(
+    'the host works beside every member at once',
+    EVERY_MEMBER,
+    NAMED_HOST,
+    async (t, page, twin) => {
+        shadowsEveryMember(t, page)
+        await worksAsTwin(t, page, twin)
+    }
+)
+
+onShadowedPage(
+    'a host moves into an iframe and back beside every member at once',
+    EVERY_MEMBER,
+    NAMED_HOST,
+    async (t, page, twin) => {
+        shadowsEveryMember(t, page)
+        await worksAsTwin(t, page, twin, moveHost)
+    }
+)
+
+// The listener is the page's own script, so that the event is the
+// `event` of the page's window. It runs before the element's listener.
+onShadowedPage(
+    'a page that sets the caret as text is typed keeps the maxlength',
+    '<iframe name="defaultView"></iframe>',
+    '<markdown-area id="a" maxlength="3">one</markdown-area>' +
+        '<script>addEventListener("input", ev => {' +
+        'const el = ev.target; window.seen = el.selectionStart;' +
+        'el.setSelectionRange(seen, seen) }, true)</script>',
+    async (t, page, twin) => {
+        for (const each of [twin, page]) {
+            const host = each.host('a')
+            await caretToEnd(host)
+            typeText(each, 'x')
+            t.equal((each.win as unknown as { seen?:number }).seen, 4,
+                'the listener ran on the edit')
+            t.equal(host.value, 'one', 'the text over the limit is cut')
+        }
+    }
+)
+
+// Only a page that refused the policy has its hosts write plain text.
+onRefusingPage(
+    'every host shows its text beside an element named createTextNode',
+    '<img name="createTextNode">' + FOUR_HOSTS,
+    async (t, page, twin) => {
+        for (const id of FOUR_IDS) {
+            const host = page.host(id)
+            const value = twin.host(id).value
+            t.equal(host.value, value, `${id}: same value`)
+            t.equal(host.textContent, value, `${id}: the host shows it`)
+        }
+
+        const host = page.host('text')
+        host.value = 'new **text**'
+        t.equal(host.value, 'new **text**', 'the value reads back')
+        await nextFrame()
+        t.equal(host.textContent, 'new **text**', 'the host shows it')
+    }
 )

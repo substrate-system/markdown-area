@@ -93,6 +93,60 @@ reports no error or violation. Write a new page case with it, and add a
 new kind of page to `PAGES`. Drive the page and its twin one after the
 other, never interleaved: each needs the focus while it is typed in.
 
+An element with a `name` (`<img name="createRange">`), or an `<object>`
+with an `id`, shadows that member of `document` (see "Named elements and
+the members of `document`"). `onShadowedPage(what, shadow, body, run,
+before)` in `test/pages.ts` runs a case on a page with such elements
+(`shadow`, HTML only) beside a plain twin. In harness code, and in those
+cases, never read a member off `page.doc` or `host.ownerDocument`: call
+the main page's `Document.prototype` method or getter on it, as
+`page.host()` and `undo()` do. A platform method accepts a document of
+another realm.
+
+`worksAsTwin()` in `test/pages.ts` runs every kind of use (value,
+format, typing, script edit, undo, removal, form data) on the host of
+`NAMED_HOST` and compares each step with the twin. To run it beside
+another shadowing element, add its markup to `SHADOWS`.
+
+`EVERY_MEMBER` in `test/pages.ts` is `shadow` markup that shadows every
+member of `document` at once, so its cases also cover a member that
+`src/` starts to use later. It cannot show a member read only on a page
+that refused the Trusted Types policy (`createTextNode`): give such a
+member a case with `onRefusingPage()`. A failure there names only the
+first member hit; add single names to `SHADOWS` to find the rest. For a
+host moved into an iframe on the page, type with `typeInto(doc, text)`.
+
+`adoptBeforeUse()` reads `window.event`, which the browser sets on the
+window of the listener's own realm. To test a page listener that calls a
+member during an edit, put the listener in a `<script>` in `body`: one
+made by the test file sets the main page's `event`, and the edit is then
+adopted as a foreign write on a plain page too. The selection getters
+adopt nothing, so call a setter or a method.
+
+### Named elements and the members of `document`
+
+A named element on the page can shadow any member of `document`
+(ADR-033), so `src/` takes every one from the prototype, through
+`src/document-members.ts`. A new read of a document gets a new function
+there, one per member; call that, never the member on a document object
+(`document`, `host.ownerDocument`, an iframe's). Nothing lints for it,
+and `defaultView` and `activeElement` fail with no error when shadowed.
+
+Look the prototype up inside the function, never at module load: Node
+loads the module too, and a page can patch the prototype later. Use this
+realm's `Document.prototype` for any document, an iframe's or an XML one
+included. Its getters throw for anything but a document, so read
+`activeElement` of a shadow root directly, as `isFocused()` does.
+Nothing shadows a shadow root's members.
+
+Test such a page with `onShadowedPage()` in `test/pages.ts`, beside a
+twin on a plain page. The all-members page (`EVERY_MEMBER`) is the guard
+for a new read: when `src/` uses a member in a way that `driveHost()`
+does not reach, add a step or a case that reaches it. A test there may
+not read a member of `page.doc`: reach nodes from `page.host()`, and
+call methods from a prototype. "Fixture pages (`test:pages`)" has the
+helpers.
+
 ### Trusted Types and XML documents
 
 `parseMarkup()` in `src/patch.ts` is the only HTML sink in `src/`
@@ -103,6 +157,12 @@ inert document are made on first use and kept: a page that lists policy
 names refuses a second one of the same name. `src/patch.ts` must touch
 `trustedTypes` and `document` only inside functions, as Node loads it
 too (`test:dist`).
+
+An element's `id` fills a `window` name the browser lacks (it never
+shadows a built-in), so `markupPolicy()` checks that `createPolicy` is a
+function before it takes `trustedTypes` for the factory. Check any other
+optional global the same way: by the method, not by truthiness. To test
+one, delete the global in the `before` script of `onShadowedPage()`.
 
 When the page refuses the policy, `markupAllowed()` is false for good
 and one error is reported. `applyPreview()` then calls `showPlain()`
@@ -125,14 +185,19 @@ parsed as HTML first); make it by script with `createCDATASection()`.
 
 `parseMarkup()` always uses the HTML parser: its `<template>` is made in
 one inert HTML document from the module's own `document`, the realm the
-policy belongs to. `patchHost()` adopts the nodes into the host's
-document when it inserts them. Never parse or make a `<template>` with
-`host.ownerDocument`: in an XML document `innerHTML` is parsed as XML,
-and throws for control characters. Make elements in the host's document
-with `createElementNS('http://www.w3.org/1999/xhtml', ...)`, and compare
-`localName`, never `tagName`. An element with no namespace stays in the
-host when it moves back to a page: a `<br>` like that passes `lineEnd()`
-but breaks typing on the last line.
+policy belongs to. `implementationOf()` reads the `implementation` that
+makes it; the inert document's own members are called directly, as
+nothing is ever in its tree to shadow them. `patchHost()` adopts the
+nodes into the host's document when it inserts them. Never parse or make
+a `<template>` with `host.ownerDocument`: in an XML document `innerHTML`
+is parsed as XML, and throws for control characters. Make elements in
+the host's document with `newElement(host.ownerDocument, XHTML, ...)`
+(`src/document-members.ts`; `XHTML` is the namespace,
+`'http://www.w3.org/1999/xhtml'`), since a named element can shadow the
+document's own `createElementNS`. Compare `localName`, never `tagName`.
+An element with no namespace stays in the host when it moves back to a
+page: a `<br>` like that passes `lineEnd()` but breaks typing on the
+last line.
 
 In `test/pages.ts`, `onEveryPage()` runs on XHTML pages too, so its body
 cannot hold text that XML forbids; set that by script. Use `intoXml()`

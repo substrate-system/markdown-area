@@ -42,6 +42,7 @@ import {
 } from './default-text.js'
 import { UndoHistory } from './history.js'
 import { onScriptEdit, routeScriptEdits } from './script-edit.js'
+import { listen, newText, unlisten, viewOf } from './document-members.js'
 
 export { useHighlighter }
 
@@ -364,7 +365,7 @@ export const MarkdownArea = define('markdown-area')
 
             const caret = saveCaret(host)
             const doc = host.ownerDocument
-            host.replaceChildren(...(value ? [doc.createTextNode(value)] : []))
+            host.replaceChildren(...(value ? [newText(doc, value)] : []))
             if (caret) keepCaret(host, caret)
         }
 
@@ -444,9 +445,9 @@ export const MarkdownArea = define('markdown-area')
         onRelease(() => listeners.abort())
 
         let doc = host.ownerDocument
-        doc.addEventListener('selectionchange', rememberSelection)
+        listen(doc, 'selectionchange', rememberSelection)
         onRelease(() => {
-            doc.removeEventListener('selectionchange', rememberSelection)
+            unlisten(doc, 'selectionchange', rememberSelection)
         })
         onRelease(() => {
             composing = false
@@ -461,9 +462,9 @@ export const MarkdownArea = define('markdown-area')
         // window's `execCommand`.
         function followDocument ():void {
             if (host.ownerDocument === doc) return
-            doc.removeEventListener('selectionchange', rememberSelection)
+            unlisten(doc, 'selectionchange', rememberSelection)
             doc = host.ownerDocument
-            doc.addEventListener('selectionchange', rememberSelection)
+            listen(doc, 'selectionchange', rememberSelection)
             routeScriptEdits(doc)
         }
 
@@ -582,7 +583,7 @@ export const MarkdownArea = define('markdown-area')
         // also call one during a native `input` event, before the element
         // has recorded the edit; the text is the user's then.
         function adoptBeforeUse ():void {
-            const event = host.ownerDocument.defaultView?.event
+            const event = viewOf(host.ownerDocument)?.event
             if (event?.type === 'input' && event.target === host) return
             adoptForeignWrite()
         }

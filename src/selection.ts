@@ -1,3 +1,10 @@
+import {
+    newElement,
+    newRange,
+    newTextWalker,
+    selectionOf,
+} from './document-members.js'
+
 /**
  * The `<br>` that ends the host's last line, or `null`. In a
  * `plaintext-only` host a final newline does not start a line that can
@@ -22,7 +29,7 @@ const XHTML = 'http://www.w3.org/1999/xhtml'
  */
 export function keepLineEnd (host:HTMLElement):void {
     if (lineEnd(host)) return
-    host.appendChild(host.ownerDocument.createElementNS(XHTML, 'br'))
+    host.appendChild(newElement(host.ownerDocument, XHTML, 'br'))
 }
 
 /** The number of children before the line end. */
@@ -38,7 +45,7 @@ export interface CaretState {
 }
 
 export function saveCaret (host:HTMLElement):CaretState|null {
-    const sel = host.ownerDocument.getSelection()
+    const sel = selectionOf(host.ownerDocument)
     if (!sel || sel.rangeCount === 0) return null
 
     const range = selectedRange(host, sel)
@@ -59,7 +66,7 @@ export function restoreCaret (
     host:HTMLElement,
     state:CaretState,
 ):void {
-    const sel = host.ownerDocument.getSelection()
+    const sel = selectionOf(host.ownerDocument)
     if (!sel) return
 
     const startPos = findPosition(host, state.start)
@@ -128,7 +135,7 @@ export function keepCaret (
     host:HTMLElement,
     state:CaretState,
 ):void {
-    const sel = host.ownerDocument.getSelection()
+    const sel = selectionOf(host.ownerDocument)
     if (host.matches(':focus') || !sel?.rangeCount) {
         return restoreCaret(host, state)
     }
@@ -153,16 +160,13 @@ function charOffset (
 ):number {
     // In an element the offset counts child nodes, not characters.
     if (isElement(node) && root.contains(node)) {
-        const before = root.ownerDocument!.createRange()
+        const before = newRange(root.ownerDocument!)
         before.setStart(root, 0)
         before.setEnd(node, offset)
         return before.toString().length
     }
 
-    const walker = root.ownerDocument!.createTreeWalker(
-        root,
-        NodeFilter.SHOW_TEXT,
-    )
+    const walker = newTextWalker(root.ownerDocument!, root)
     let count = 0
     while (walker.nextNode()) {
         if (walker.currentNode === node) {
@@ -191,10 +195,7 @@ function findPosition (
     root:HTMLElement,
     targetOffset:number,
 ):NodePosition {
-    const walker = root.ownerDocument.createTreeWalker(
-        root,
-        NodeFilter.SHOW_TEXT,
-    )
+    const walker = newTextWalker(root.ownerDocument, root)
     let count = 0
     while (walker.nextNode()) {
         const textNode = walker.currentNode as Text

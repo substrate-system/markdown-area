@@ -1,3 +1,4 @@
+import { activeIn, viewOf } from './document-members.js'
 import { isShadowRoot } from './selection.js'
 
 /**
@@ -45,8 +46,7 @@ export function onScriptEdit (
  * template's, or a removed iframe's) runs no commands to route.
  */
 export function routeScriptEdits (doc:Document):void {
-    const realm = doc.defaultView as (typeof globalThis)|null
-    const proto = realm?.Document?.prototype
+    const proto = viewOf(doc)?.Document?.prototype
     if (!proto || wrapped.has(proto)) return
     wrapped.add(proto)
     const original = proto.execCommand
@@ -79,7 +79,10 @@ function isFocused (element:Element, doc:Document):boolean {
     let node = element
     while (true) {
         const root = node.getRootNode() as Document|ShadowRoot
-        if (root.activeElement !== node) return false
+        // The getter takes only a document, and `root` can be a shadow
+        // root, which nothing shadows, or the top of a detached tree.
+        const active = root === doc ? activeIn(doc) : root.activeElement
+        if (active !== node) return false
         if (root === doc) return true
         if (!isShadowRoot(root)) return false
         node = root.host
