@@ -1,6 +1,6 @@
 {
   "name": "@substrate-system/markdown-area",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "description": "textarea, but for markdown",
   "type": "module",
   "exports": {
