@@ -1464,6 +1464,15 @@ contenteditable host, with no JS. The custom properties
 `--md-marker-color`, `--md-code-bg` and `--md-link-color` and the span
 class names are the semver-covered styling API.
 
+A preview token is an inline span that can run over several lines, so a
+border or padding on it needs `box-decoration-break: clone` to show on
+every line. Write the `-webkit-` form too, by hand: WebKit ignores the
+unprefixed one and Firefox the prefixed one. A prefix added by the CSS
+build would miss the demo and the browser suites, which import
+`src/index.css`. To check such a rule, load the stylesheet and
+`renderPreview()` markup in the pinned Playwright's Chromium, Firefox and
+WebKit, and read `getClientRects()` of the span.
+
 ### Install
 
 Use `npm ci --prefer-offline --no-audit --no-fund` in worktrees.

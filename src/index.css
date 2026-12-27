@@ -55,6 +55,9 @@ markdown-area {
     & .md-blockquote {
         border-left: 3px solid var(--md-marker-color);
         padding-left: 0.5em;
+        /* stylelint-disable-next-line property-no-vendor-prefix */
+        -webkit-box-decoration-break: clone;
+        box-decoration-break: clone;
     }
 
     &:is(:empty, :state(empty))::before {
