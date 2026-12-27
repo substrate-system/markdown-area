@@ -11,6 +11,12 @@ markdown-area {
         color: var(--md-marker-color);
     }
 
+    & .md-list-item {
+        & .md-marker {
+            color: initial;
+        }
+    }
+
     & .md-em {
         font-style: italic;
     }
