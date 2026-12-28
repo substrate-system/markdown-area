@@ -24,6 +24,8 @@ export function fromQuery ():MarkdownAreaElement|null {
     const command:FormatCommand = 'task-list'
     const changed:boolean = area.format(command)
     if (changed) area.format('bold')
+    const active:FormatCommand[] = area.activeFormats()
+    if (active.includes('bold')) area.format('bold')
     const form:HTMLFormElement|null = area.form
     const valid:boolean = area.checkValidity() && area.validity.valid
     area.setCustomValidity(valid && form ? '' : 'invalid')
@@ -36,6 +38,8 @@ export function fromQuery ():MarkdownAreaElement|null {
     area.setRangeText('x', 0, 1, 'everything')
     // @ts-expect-error not a format command
     area.format('blink')
+    // @ts-expect-error activeFormats takes no argument
+    area.activeFormats('bold')
     // @ts-expect-error form is read-only
     area.form = null
 
@@ -58,6 +62,19 @@ export function fromCreate ():MarkdownAreaElement {
     if (labels.length && text) area.reportValidity()
     return area
 }
+
+export function hears (element:HTMLElement):void {
+    element.addEventListener('markdown-area:formatchange', event => {
+        const type:string = event.type
+        // @ts-expect-error the event carries no detail
+        return [type, event.detail]
+    })
+}
+
+// A misspelt name falls back to the listener for any event, so the map
+// itself is checked too.
+export type FormatChange =
+    HTMLElementEventMap['markdown-area:formatchange']
 
 export function renders (
     client:typeof MarkdownArea,

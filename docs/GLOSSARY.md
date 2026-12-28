@@ -48,9 +48,25 @@ _Avoid_: content, inner text.
 
 **Format command** -- A named change to the Markdown around the
 selection, such as `bold` or `link`, given by a keyboard shortcut or by
-`format()`. It counts as a user edit. See
+`format()`. Where it changes the value, it counts as a user edit. See
 [ADR-030](adr/ADR-030-format-command-api.md).
 _Avoid_: action, toolbar command, style.
+
+**Active format** -- A format command whose format all of the selection
+has, or whose format is pending. A bare caret inside a token counts as
+having that token's format. Whitespace and the markers of blocks (`- `,
+`> `, `# `) in a selection do not count against it. The same command then takes the format off. See
+[ADR-034](adr/ADR-034-active-and-pending-formats.md).
+_Avoid_: current style, selected format.
+
+**Pending format** -- A format that a command has turned on at a bare
+caret: `bold`, `italic`, `underline` or `code`. The value does not change
+until text is inserted, and that text then gets the markers. Text of only
+whitespace goes in plain and leaves the format pending. Any other edit,
+or a change of the selection, drops it. It stays while another control
+has focus, as the selection does. See
+[ADR-034](adr/ADR-034-active-and-pending-formats.md).
+_Avoid_: format mode, sticky format.
 
 **Code highlighting** -- Coloring the token text of a fenced code block
 by the language named in its opening fence. It applies only to that

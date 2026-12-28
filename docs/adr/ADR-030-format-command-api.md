@@ -2,6 +2,11 @@
 
 **Date:** 2026-12-22
 
+**Amended by:** [ADR-034](ADR-034-active-and-pending-formats.md).
+`format()` also returns `true`, and takes focus, for a change of the
+selection or of the pending formats alone. Such a change is no edit and
+fires no `input`.
+
 ## Context
 
 Ctrl/Cmd+B, I, U and K format the selection through helpers inside

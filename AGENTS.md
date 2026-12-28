@@ -220,7 +220,8 @@ A delete that changes nothing (Backspace in an empty host removes only
 the line end) is not an edit. `commitInput()` compares with
 `shownText`, not `lastHostText`, which stays at a composition's start.
 Only deletes are compared: typing over a selection with the same text
-still fires `input`, as on a textarea.
+still fires `input`, as on a textarea, also where `maxlength` cuts the
+new text down to the old one.
 
 ### The `change` event
 
@@ -409,8 +410,16 @@ is the browser's Backspace, so it is not rebuilt. History still gets the
 raw selection, so undo restores what the page had selected. Where the
 deletion joins two lone halves, `insertionPoint()` follows Chromium:
 text whose first line is empty or holds a space or tab goes after the
-pair, other text between the halves. Measure a real textarea before
-changing these rules.
+pair, other text between the halves. Where the deleted text had a line
+break, all text goes between them. The text counts as `maxlength` cuts
+it, and typed text follows the same rule, which `placeInPair()` in
+`commitInput()` sees to. Measure a real textarea before changing these
+rules.
+
+An `insertText` that starts with a CRLF, over a selection, where
+`maxlength` has no room, does nothing in Chromium's textarea; any other
+text still deletes the selection. A test that inserts text for a textarea
+to model must not normalize its line ends first.
 
 An `insertText` of no text that deletes a selection up to the end of the
 value leaves the caret before a final newline, not on the empty last
@@ -853,6 +862,11 @@ over-limit value is pushed to history.
 and when the host is disabled or made readonly. A new way to lose focus
 or editability must call it.
 
+The line end cannot be put back during a composition, so a line break on
+the last line is two newlines in Chromium. `dropDoubledBreak()` takes the
+second one out by its character alone, which keeps the nodes of the
+composition. It shows only with `src/index.css` loaded.
+
 In a test, `userEdit` between synthetic `compositionstart` and
 `compositionend` stands in for the IME's update. In a Hegel model, a
 composition lives only on a focused, editable host. The
@@ -1236,8 +1250,16 @@ once, in the first case, as each one loads the whole element. The page's
 every case fails and Hegel shrinks to an empty value: look at the
 message, not at the shrunk value.
 
+A probe that counts the listeners `src/` adds must patch
+`EventTarget.prototype`, not the document object: `src/` calls the
+prototype's (ADR-033), so a patched document counts none.
+
 A Hegel rule rejected (`assume`) after it edited the DOM still has the
 invariants checked, so put the host back to the model before rejecting.
+
+`src/` calls a member of `document` from its prototype, so a probe that
+counts listeners must wrap `EventTarget.prototype.addEventListener`, as
+`test/hegel/machine.ts` does. One put on `document` counts none.
 
 ### Hegel Node suite
 
@@ -1337,7 +1359,9 @@ machine fails.
 
 With many tests, the 15-second default tapout timeout is
 insufficient. The package.json `test:browser` script uses
-`-t 60000`. If tests are added, verify this is enough.
+`-t 120000`: the suite takes about a minute on a loaded machine. If
+tests are added, verify this is enough. A run that ends with `Tests timed
+out` and no `not ok` reached the limit.
 
 `test:browser` and `test:preact` pipe the bundle into
 `scripts/tapout.mjs`, not into tapout. It waits while something answers
@@ -1389,22 +1413,29 @@ moves its caret to the end, as on a textarea. A test that needs the
 document selection in a host must `focus()` it before setting the
 selection.
 
-Format commands (ADR-030) are pure transforms in `src/format.ts`, in
+Format commands (ADR-030, ADR-034) are pure transforms in `src/format.ts`, in
 the `FORMATS` map keyed by `FormatCommand`. `format()` and the shortcuts
 (`SHORTCUTS` in `src/element.ts`) both call `runFormat()`, which
 hands the result to `executeFormat()`: maxlength, focus, preview,
-selection, form value, history, `input`. A new command is a new map
+selection, form value, history, `input`. A result with the same value and
+another selection (a step out of a run) only gets focus, `setSelection()`
+and `formatsMayDiffer()`: no write, no history, no `input`. So does one with
+a new `pending` list. A new command is a new map
 entry plus a row in the README's command table. Like
 `applyListEdit`, `executeFormat()` passes the pre-format selection to
 `history.push()`, so undo restores the selection the user had before
-formatting. It returns `false`, without taking focus, for a result equal
-to the current value.
+formatting. It returns `false`, without taking focus, for a result with
+the current value and selection.
 
 The line commands are in `src/line-format.ts`. A `LineMarker` describes
 each one, and its `has` pattern and `LIST` must agree on what a marker
 is, task box included. A list marker goes after the line's indent, to
 keep nesting; `### ` and `> ` go at the line's start. A selection that
 ends at the start of a line does not touch that line.
+Blank lines are skipped, but for a bare caret on a line of only spaces
+and tabs (`onEmptyLine`), which gets the marker. Another whitespace
+character (NBSP) must not count there: `has` allows only spaces and tabs
+before a marker, so the command would be unlisted and would write twice.
 
 An edit that can start on an unfocused host must focus it before the
 write. The `focus` listener resets `quietValue` to the current text, so
@@ -1412,8 +1443,52 @@ focusing afterwards (or letting `restoreCaret()` do it) loses `change`.
 Then store the selection with `setSelection()`: a detached or hidden
 host cannot take focus, and `rememberSelection()` skips it.
 
-An inline toggle looks only at the characters next to the selection, so
-`italic` on the text of `**x**` takes one star off each side.
+An inline command on a selection is in `src/inline-format.ts`. Whether
+the format comes off or goes on is the answer of `activeFormats()`; never
+test for markers around the selection there. A bare caret goes to
+`leaveInline()`, which takes its runs from `runsAtCaret()`, as the listing
+does. Only a caret with no such run sets or drops a pending format, which
+the transform returns as `pending` (see "Pending formats").
+
+- `unwrap()` goes before `takeOff()`: `marked` can pair a literal marker
+  character in the selection, or next to it, with the new markers
+  (`**X***` for `X*`, `*_a_*X` for `_a_`), and the runs alone then take
+  off the wrong pair. It counts only as the exact inverse of a press, and
+  only where the selection does not touch two runs of the kind: all of
+  `**a** **b**` gives `a b`, not `a** **b`.
+
+- No rule here is enough to say where a marker works (`x**"a"**y` is
+  plain text, and `marked` misreads some nested runs), so `rewrite()`
+  makes candidates and `firstToggled()` takes the first that `marked`
+  reads as meant. A new way to place markers is one more candidate.
+- A new run that crosses another format splits that format first, then
+  itself. It never splits a link, a code span or an image: turning a
+  format on takes all of it in. `code` ends the other format instead, as
+  markers in code are plain text.
+- `Inline.isText` marks the characters that are not whitespace or a
+  marker of a format or link. Work out ranges on text, and move them out
+  over markers only when writing. The text of a run over lines holds
+  container prefixes (`isBlockMarker`), where no marker may go.
+- `__` does nothing inside a word, so `underline` there loses the whole
+  run, or gets plain markers. A test over all four commands must select
+  whole words. In code, too, markers are added as plain text. `unwrap()`
+  takes them off on the next press, though the command is not listed: it
+  is the one case where an unlisted command removes. `code` has none.
+- A run cannot cross blocks: `textOfBlocks()` cuts the text at the
+  `edges` of block tokens and at blank lines, and `makeRuns()` writes a
+  run in each part. Block markers are no text there, nor in
+  `withoutBlockMarkers()` in `src/active-formats.ts`. The two must agree,
+  or a listed command does nothing.
+- Cut a token's own `markers`, never `text.end` to `end`: the text of a
+  code span in a quote can end on the line above its closing marker, with
+  the quote's prefix between them.
+- Index characters by UTF-16 unit: `Array.from(string)` splits by code
+  point and shifts every offset after an emoji.
+
+The toggle properties in `test/hegel/commands.ts` state the rule without
+the transform. `formatModel()` in `test/hegel/machine.ts` calls the
+transform, as that suite checks the state around it. Only the `link` rule
+is stated there on its own.
 
 A transform on whole lines uses `lineStart()` and `lineEnd()` in
 `src/line-format.ts` (`src/format.ts` imports it, so the other way round
@@ -1425,6 +1500,116 @@ two fenced blocks also have a fence above and below. Fences added inside
 a block, or across one end of it, close it early, so `toggleCode()`
 returns the value unchanged there (`cutsBlock()`). An unclosed block's
 token range takes in the blank lines after its code.
+
+`fenceAt()` in `src/active-formats.ts` is the one test of which fenced
+block `code` unfences, for the listing and the command. It takes the
+top-level tokens only. A block in a list item is never listed, but the
+command still unfences it when its whole lines, or those of its code, are
+selected (the loop in `toggleCode()`). The fence test comes before the
+inline toggle, so `code` in a block's code never adds backticks.
+
+### Active formats
+
+`src/active-formats.ts` is a pure module: `activeFormats(value, start,
+end)` gives the commands whose format the selection has. Its Node suite
+is `test/format.ts` (`test:format`), which draws a selection as `|` in
+the value.
+
+- It reads `tokenizeNested()`, which is `tokenize()` with the inline
+  tokens inside each inline token as `children`. Never give those tokens
+  to the renderer: it styles the outer token only.
+- An empty pair (`**|**`) is no token to `marked`, nor is a run with a
+  space before its closing marker (`**a |**`). `openRuns()` puts a letter
+  before the marker and lexes again, so code, escapes and comments need no
+  rule of their own. A code span with such a space is a token, and can
+  need the space (a backtick next to its marker), so `stepOut()` moves
+  spaces only where the run is still read afterwards.
+- `runsAtCaret()` can give several runs of one kind (`_a *b|* c_`). The
+  outer one decides whether the caret is at the end.
+- In `***x***` the bold does not hold the outer stars. A selection is
+  compared with a run's `reach`, which takes in the markers of each run
+  that it fills; a caret is compared with the run itself.
+- A token can have no markers (indented code, a bare URL), so pick
+  tokens by kind before reading `markers[0]`.
+- `linkAt()` finds the link for both the listing and the `link` command.
+  `marked` puts no link inside a link, but taking one off can uncover
+  another (`[[x]]` with `x` defined), so the command repeats.
+- A link's text ends at `linkTextEnd()` in `tokenizeNested()` only.
+  `tokenize()` still ends it at the first `](`. Do not cut the text out
+  of the value with `altEnd()`: it differs from `marked` when backticks
+  are uneven, and an unwrap then loses text.
+- It lexes only `localWindow()` around the selection when it is given
+  the last render's blocks. The full lex is the oracle: the seeded
+  comparison in `test/format.ts` must agree. An empty pair is looked up
+  in the window of the value with the letter in it, not of the old one.
+- The line commands share `allMarked()` in `src/line-format.ts` with the
+  test, so a command and its listing cannot differ. A new line command
+  goes in `LINE_MARKERS` too.
+
+### Pending formats
+
+`pending` in setup (`src/element.ts`) holds the inline commands that the
+next inserted text gets, at the bare caret in `selection`. It is not in
+the markup or the history. Read it through `pendingAt(offsets)`: it gives
+none where the live selection has moved and `selectionchange` is still to
+come. `insertPending()` in `src/inline-format.ts` writes the markers, in
+the order of `NESTING`, and gives the formats that are still pending.
+
+- `insertPending()` puts each format on with `putOn()`, as a command on a
+  selection does, so joining a run needs no rule of its own. It reads the
+  value from before the insert (`readInserted()`): `marked` no longer sees
+  the run in `**a.**x` or `_a_x`. A caret in a URL or a marker gets plain
+  markers.
+- A composition takes them up in `commitComposition()`. While `composing`,
+  `pendingAt()` ignores the offsets and `storeSelection()` drops nothing,
+  as the IME moves the caret. A selection the page asks for goes through
+  `moveSelection()`, which drops them then too.
+- A drop moves the caret to the drop point before its `beforeinput`, and
+  leaves the text selected at `input` (measured in Chromium). So
+  `beforeinput` keeps the formats in `pendingForDrop`, which only the
+  drop's own `input` uses. `browserInsert()` in `test/index.ts` makes the
+  same events for a paste and a drop.
+
+- Everything but inserted text drops it. A new path that changes the text,
+  or one that locks the host, calls `dropPending()` itself: the caret can
+  stay where it was (a heading taken off at offset 0, a write on a host
+  without focus), so the selection does not do it. End such a path with
+  `formatsMayDiffer()`.
+- Write `selection` only through `storeSelection()` or `moveSelection()`,
+  which drop it when the offsets differ. Never drop on the event alone: a
+  blur, a focus and the `selectionchange` of the element's own caret report
+  the same offsets.
+- `commitInput()` takes it up, through `takePending()`, which compares the
+  text with `lastHostText`. The step is pushed as `'other'`, so it does not
+  join the typing before it. An edit that ends it without an `input` (cut
+  by `maxlength`) calls `reportFormats()`, as `formatsMayDiffer()` does
+  nothing inside the browser's `input`.
+- `__` in a word, and `code` with another format right after a letter, are
+  plain text to `marked`, so the command is not listed once text is typed.
+- `HostModel.pending` in `test/hegel/machine.ts` models all of this, with
+  the value from `insertPending()` itself. A selection there that is set to
+  the same caret keeps it.
+- Any other Hegel model that presses a format key and later types must
+  expect the markers: a textarea twin has no pending formats.
+  `pendingFormats()` and `insertedValue()` in `test/hegel/form.ts` do it.
+
+### The `markdown-area:formatchange` event
+
+`reportFormats()` in `src/element.ts` compares the active formats with
+the ones at the last event and fires it. `emitInput()` calls it after an
+edit's `input`. Any other path that changes the text or the selection
+must end with `formatsMayDiffer()`, once the value, the selection and the
+form state are all set. That one does nothing while an `input` event is
+being dispatched, as the edit reports the change afterwards.
+
+A getter must fire no event, and neither may a microtask, so
+`adoptForeignWrite()` only posts a task that compares.
+
+`selectionchange` covers most paths a task later on a focused host, so a
+test that waits for it passes without the call. Check the log in the same
+task, or use a host without focus. To move the caret as a user does, use
+`userCaret()` in `test/index.ts`, not the selection API, which fires the
+event itself.
 
 ### Tapout port contention
 

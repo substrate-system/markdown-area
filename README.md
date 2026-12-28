@@ -233,7 +233,7 @@ If the host has both text and a textarea, the textarea wins.
 | `name` | Form field name. Without it the element contributes nothing to `FormData`. |
 | `required` | `valueMissing` when the value is empty. |
 | `minlength` | `tooShort` when the value is non-empty and shorter. |
-| `maxlength` | User input beyond the limit is cut off. A longer value set by script is kept and reports `tooLong`. A formatting shortcut that removes markers always applies, even over the limit. |
+| `maxlength` | User input beyond the limit is cut off. A longer value set by script is kept and reports `tooLong`. A format command whose added markers would exceed the limit does nothing. One that removes markers always applies, even over the limit. Where typed text fits but the markers of a pending format do not, the text goes in without them. |
 | `disabled` | Not editable, not focusable, excluded from `FormData` and from validation. A disabled ancestor `<fieldset>` has the same effect. |
 | `readonly` | Not editable but focusable (the element adds `tabindex="0"` if you did not set one), still submitted, excluded from validation. |
 | `placeholder` | Shown while empty, and exposed to assistive technology. Never part of the value. |
@@ -275,7 +275,8 @@ These `<textarea>` features have no equivalent:
 
 The `value` and `defaultValue` setters normalize line endings and keep
 leading newlines. `value` equals the host's `textContent`. Setting it
-re-renders the preview, clears the undo history and fires no events.
+re-renders the preview, clears the undo history and fires no `input` or
+`change` event.
 Setting `defaultValue` takes effect on the next form reset. Both
 setters convert values that are not strings as the same `<textarea>`
 properties do; for example, `area.value = null` empties the element.
@@ -287,7 +288,8 @@ properties do; for example, `area.value = null` empties the element.
 | `setSelectionRange(start, end)` | Select from `start` to `end`. Offsets are clamped to the value length and swapped if reversed. |
 | `select()` | Select the whole value. |
 | `setRangeText(replacement, start?, end?, selectMode?)` | Replace part of the value, like `<textarea>`. Without `start` and `end` it replaces the selection. `selectMode` is `'select'`, `'start'`, `'end'` or `'preserve'` (default). It throws where a `<textarea>` does, including for a `start` without an `end` and an unknown `selectMode`. |
-| `format(command)` | Apply a formatting command to the selection, as a keyboard shortcut does. Returns `true` if the value changed. See [Format commands](#format-commands). |
+| `format(command)` | Apply a formatting command to the selection, as a keyboard shortcut does. Returns `true` if the value, the selection or the pending formats changed, and the element then has focus. See [Format commands](#format-commands). |
+| `activeFormats()` | Returns a new array of the formatting commands whose format all of the selection has, such as `['bold', 'quote']`. With nothing selected, the caret has the formats of the text it is in, and the pending ones. Works without focus and while `disabled` or `readonly`, for the selection the element keeps. |
 | `checkValidity()` | Returns `true` if the value meets its constraints. Always `true` while `disabled` or `readonly`, as with native controls. |
 | `reportValidity()` | Like `checkValidity()`, and shows the browser's validation message when invalid. |
 | `setCustomValidity(message)` | Sets a custom error. An empty string clears it. As on a `<textarea>`, `null`, `undefined` and `0` are converted to strings, so they set a custom error. The message survives removing the element and inserting it again. |
@@ -322,23 +324,73 @@ its shortcut always do the same thing.
 
 | Command | Shortcut | Result |
 | --- | --- | --- |
-| `'bold'` | Ctrl/Cmd+B | Toggle `**strong**` around the selection. |
-| `'italic'` | Ctrl/Cmd+I | Toggle `*emphasis*` around the selection. |
-| `'underline'` | Ctrl/Cmd+U | Toggle `__underline-bold__` around the selection. |
-| `'code'` | | Within one line, toggle `` `code` `` around the selection. Across lines, put the selected lines in a fenced block. If they are a fenced block, or all the code of one, remove its fences. Does nothing when only part of a fenced block is selected, as fences there would break it. |
-| `'link'` | Ctrl/Cmd+K | Wrap the selection as `[text](url)` and select `url`. |
-| `'heading'` | | Toggle `### ` on each line. |
-| `'quote'` | | Toggle `> ` on each line. A blank line gets `>`, so the quote stays one block. |
-| `'unordered-list'` | | Toggle `- ` on each line. |
-| `'ordered-list'` | | Toggle `1. `, `2. ` and so on, counting from 1. |
-| `'task-list'` | | Toggle `- [ ] ` on each line. Removes a checked box too. |
+| `'bold'` | Ctrl/Cmd+B | Toggle `**strong**` on the selected text. At a caret, on an empty line too, leave the run it is in, or format what you type next. |
+| `'italic'` | Ctrl/Cmd+I | Toggle `*emphasis*`, as `'bold'` does. |
+| `'underline'` | Ctrl/Cmd+U | Toggle `__underline-bold__`, as `'bold'` does. |
+| `'code'` | | Within one line or at a caret, toggle `` `code` `` as `'bold'` does. Across lines, put the selected lines in a fenced block. With the caret or all of the selection in the code of a fenced block, or the whole block selected, remove its fences. This needs a closed block outside of quotes and list items. Does nothing when the selection crosses an end of a fenced block, as fences there would break it. |
+| `'link'` | Ctrl/Cmd+K | Wrap the selection as `[text](url)` and select `url`. At a caret, on an empty line too, insert `[](url)` with `url` selected. With the caret or all of the selection in a link, take the link off and leave its text. |
+| `'heading'` | | Toggle a heading on each selected line, or on the caret's line. Adds `### `, and takes off a heading marker of any level, `#` to `######`. On an empty line, write `### `. |
+| `'quote'` | | Toggle `> ` on each selected line, or on the caret's line. An empty line gets `>`, in a selection too, so the quote stays one block. |
+| `'unordered-list'` | | Toggle `- ` on each selected line, or on the caret's line. On an empty line, write `- `. |
+| `'ordered-list'` | | Toggle `1. `, `2. ` and so on, counting from 1, on each selected line, or `1. ` on the caret's line. On an empty line, write `1. `. |
+| `'task-list'` | | Toggle `- [ ] ` on each selected line, or on the caret's line. Removes a checked box too. On an empty line, write `- [ ] `. |
+
+The first four are toggles of what the user sees. If all of the selected
+text has the format, the command takes it off that text only: with `text`
+selected, `**bold text here**` becomes `**bold** text **here**`.
+Otherwise it puts one run over the selection, or one in each block of a
+selection over several paragraphs or list items. The markers of list
+items, quotes and headings do not count as selected text. Runs of the same kind in
+the selection are merged into it, and one that the selection cuts into is
+extended. Whitespace at the edges stays outside the markers, so a
+selection of only whitespace outside a run is left as it is. The same
+text stays selected. Inside code, bold, italic and underline markers are
+plain text, and so is `__` inside a word. The commands add them there as
+such, and take them off again when pressed a second time.
+
+With nothing selected and the caret in a run, the same four act on that
+run. At its end, just before the closing marker, the caret steps out past
+the marker, so that what you type next is plain. Spaces typed before the
+marker do not end the run: `**world |**`, with `|` for the caret, becomes
+`**world** |`. Anywhere else in the run, the whole run loses its markers
+and the caret keeps its place in the text.
+
+Where the caret does not have the format, the format becomes pending. The
+value does not change, but `activeFormats()` lists the command, and the
+text you type next arrives with the markers around it: Bold and then `a`
+gives `**a**`, with the caret before the closing marker. The text and its
+markers are one undo step. The same command again drops the pending
+format. Several formats can be pending together. Moving the caret drops
+them, and so does any other change: a deletion, Enter, undo or redo, a
+`link` or line command that edits, a write to `value`, `setRangeText()`, a
+form reset, and `disabled` or `readonly` being turned on. They stay while
+another control has focus, so two toolbar buttons can be pressed one after
+the other.
+
+All inserted text takes a pending format up: typed, pasted or dropped text,
+the text of an IME composition once it ends, and
+`document.execCommand('insertText')`. What the text is decides the rest:
+
+- Only whitespace goes in plain, and the format stays pending for the text
+  after it.
+- Whitespace at either end of other text stays outside the markers: ` a b `
+  becomes ` **a b** `.
+- Text with a line break goes in plain, and the format is dropped.
+- Text right next to a run of the same kind joins that run: `b` after
+  `**a**` gives `**ab**`.
+- Where `maxlength` has room for the text but not for the markers, the text
+  goes in plain and the format is dropped. Text that does not fit either is
+  cut off as usual.
 
 The last five are line commands. They act on every line the selection
 touches, or on the caret's line when nothing is selected. If every one
 of those lines has the marker already, the command removes it.
 Otherwise it adds the marker to the lines without it. A list command
-replaces a different list marker. All but `'quote'` skip blank lines, so
-on a blank line alone they do nothing and `format()` returns `false`.
+replaces a different list marker.
+
+With nothing selected and the caret on an empty line, a line command
+writes its marker and puts the caret after it, ready for the line's
+text. In a selection, all but `'quote'` skip blank lines.
 
 ```js
 boldButton.addEventListener('click', () => {
@@ -346,12 +398,18 @@ boldButton.addEventListener('click', () => {
 })
 ```
 
-The element keeps its selection while the button has focus. After the
-edit it takes focus back and selects the result.
+The element keeps its selection while the button has focus.
+`format()` returns `true` when it changed the value, the selection or the
+pending formats. The element has then taken focus back, with the result
+selected.
 
-A format counts as a user edit, unlike `setRangeText()`: it is one undo
-step and fires one `input` event. `format()` returns `false` and changes
-nothing while the element is `disabled` or `readonly`, during an IME
+A new value counts as a user edit, unlike one from `setRangeText()`: it is
+one undo step and fires one `input` event. A command that only moves the
+caret out of a run, or sets or drops a pending format, is no edit: no undo
+step and no `input` event.
+
+`format()` returns `false`, and leaves the value, the selection and the
+focus alone, while the element is `disabled` or `readonly`, during an IME
 composition, when the added markers would exceed `maxlength`, or when
 the command has nothing to change. An unknown command throws a
 `TypeError`.
@@ -373,7 +431,9 @@ a textarea: focus the element, select a range, then call
 included, and the caret ends after it. The element fires one `input`
 event, and undo restores the old value and selection. Every
 `execCommand('insertText')` or `execCommand('delete')` from a page is
-its own undo step, even for one character.
+its own undo step, even for one character. As in Chromium's textarea,
+text that starts with `\r\n` does nothing over a selection when `maxlength`
+has no room for it; any other text still deletes the selection.
 
 ```js
 area.focus()
@@ -398,10 +458,10 @@ fires no `input` event.
 | Keys | Action |
 | --- | --- |
 | Enter | Insert a newline. Inside a list item, continue the list; on an empty item, end the list. |
-| Ctrl/Cmd+B | Toggle `**strong**` around the selection. |
-| Ctrl/Cmd+I | Toggle `*emphasis*` around the selection. |
-| Ctrl/Cmd+U | Toggle `__underline-bold__` around the selection. |
-| Ctrl/Cmd+K | Wrap the selection as `[text](url)` and select `url`. |
+| Ctrl/Cmd+B | Toggle `**strong**` on the selected text. |
+| Ctrl/Cmd+I | Toggle `*emphasis*` on the selected text. |
+| Ctrl/Cmd+U | Toggle `__underline-bold__` on the selected text. |
+| Ctrl/Cmd+K | Wrap the selection as `[text](url)` and select `url`. In a link, take the link off and leave its text. |
 | Ctrl/Cmd+Z | Undo. |
 | Ctrl/Cmd+Shift+Z, Ctrl/Cmd+Y | Redo. |
 | Ctrl/Cmd+Enter | Fire `markdown-area:submit`, then submit the form. |
@@ -421,9 +481,11 @@ area.addEventListener('keydown', ev => {
 }, { capture: true })
 ```
 
-Formatting toggles off when the same markers already surround the
-selection. With an empty selection it inserts a pair of markers with
-the caret between them.
+Formatting toggles off when all of the selected text has the format
+already, and comes off that text only. See
+[Format commands](#format-commands). With an empty selection in a run it
+steps out of the run or takes the run's markers off. Elsewhere it changes
+no text: the format is pending, and the text you type next gets it.
 
 List continuation recognizes `-`, `*` and `+` bullets, `1.` and `1)`
 numbers (incremented), and task items (a new item starts unchecked).
@@ -488,14 +550,17 @@ area.selectionEnd  // 11
 
 | Event | When |
 | --- | --- |
-| `input` | After every change the user makes: typing, deleting, pasting, a formatting shortcut or `format()`, list continuation, undo or redo. Also once for each `document.execCommand` edit a page makes. It is a plain bubbling `Event` with the host as target, dispatched after `value` has been updated. It is not an `InputEvent`, so it has no `inputType` or `data`. |
+| `input` | After every change the user makes: typing, deleting, pasting, a formatting shortcut or `format()`, list continuation, undo or redo. Text put over a selection of the same text counts. Also once for each `document.execCommand` edit a page makes. It is a plain bubbling `Event` with the host as target, dispatched after `value` has been updated. It is not an `InputEvent`, so it has no `inputType` or `data`. |
 | `change` | When the element loses focus after the user changed the value, as on a `<textarea>`: the value differs from what it was before the user's first edit since focus. A script write does not count as a change and does not cancel one the user made. |
+| `markdown-area:formatchange` | When the list that `activeFormats()` returns changes: the caret or the selection moves, the value changes, or a pending format is set or dropped, by the user or by script. Bubbling, not cancelable, and with no detail: call `activeFormats()` in the listener. After a user edit it comes after `input`. It does not fire when the element starts, so read `activeFormats()` once for the first state. |
 | `markdown-area:submit` | On Ctrl/Cmd+Enter, while the element is editable. Bubbling and cancelable. |
 
-Changes made by script fire no events, not even a direct write to the
-host's children, which the element adopts. The exceptions are an
-`execCommand` edit (see [Programmatic changes](#programmatic-changes))
-and [`format()`](#format-commands).
+Changes made by script fire no `input` or `change` event, not even a
+direct write to the host's children, which the element adopts. The
+exceptions are an `execCommand` edit (see
+[Programmatic changes](#programmatic-changes)) and
+[`format()`](#format-commands). `markdown-area:formatchange` fires for
+changes made by script too.
 
 ## Forms
 
@@ -574,8 +639,9 @@ These are shown as plain, unstyled text: setext headings
 (`Title` over `===`), tables, raw HTML other than comments, reference
 images (`![alt][ref]`), images and comments that span lines inside a
 blockquote or list item, hard line breaks, footnotes, and non-GFM
-syntax such as spoilers (`||a||`) or subtext (`-# a`). Inline formatting nested inside other inline formatting, as
-in `**a *b* c**`, is styled by its outer token only.
+syntax such as spoilers (`||a||`) or subtext (`-# a`). Inline formatting
+nested inside other inline formatting, as in `**a *b* c**`, is styled by
+its outer token only. `activeFormats()` lists both formats there.
 
 The preview never throws and never changes the text. Past a fixed
 nesting depth, the rest of a block is shown as plain text, and so is the

@@ -65,6 +65,7 @@ type MdArea = HTMLElement&{
         selectMode?:string,
     ):void;
     format(command:FormatCommand):boolean;
+    activeFormats():FormatCommand[];
 }
 
 // The default entry registers its engine before `define()` upgrades a
@@ -1119,6 +1120,31 @@ test('a re-style queued before a composition writes nothing',
         el.remove()
     }
 )
+
+test('a line break during a composition is one newline', async t => {
+    const unstyle = useStylesheet()
+    const el = await composingHost('compose-break')
+    for (const value of ['', 'ab\n', '```hm\n\n']) {
+        el.value = value
+        el.setSelectionRange(value.length, value.length)
+        await twoFrames()
+        compose(el, 'start')
+        userEdit('insertText', false, 'a')
+        await new Promise(resolve => setTimeout(resolve, 0))
+        userEdit('insertLineBreak')
+        t.equal(el.value, value + 'a\n', 'after the break')
+        await new Promise(resolve => setTimeout(resolve, 0))
+        userEdit('insertText', false, 'b')
+        t.equal(el.value, value + 'a\nb', 'the next text is on its line')
+        compose(el, 'end')
+        await twoFrames()
+        t.equal(el.value, value + 'a\nb', 'after the composition')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, value, 'one undo step')
+    }
+    el.remove()
+    unstyle()
+})
 
 test('maxlength waits for the composition to end', async t => {
     const el = await composingHost('compose-max', 'maxlength="4"')
@@ -3332,6 +3358,97 @@ test('maxlength limits an edit as it limits a textarea', async t => {
     }
 })
 
+// Text over a selection is an edit in a textarea, even where what is left
+// of it after the cut is the text that was selected.
+test('an insert over a selection fires input as in a textarea', async t => {
+    const script = (c:string, u:boolean, v?:string) => {
+        return document.execCommand(c, u, v)
+    }
+    type Run = typeof script
+    // [maxlength, value, selection start, end, text]
+    const cases:[number, string, number, number, string][] = [
+        [2, 'xa', 0, 1, 'xy'],
+        [2, 'xa', 1, 1, 'xy'],
+        // An end inside a surrogate pair selects nothing of it.
+        [2, '\u{1F600}', 1, 2, 'x'],
+    ]
+    // Chromium's textarea takes nothing from a text that starts with a
+    // CRLF where there is no room, and then deletes nothing.
+    const scriptCases:typeof cases = [
+        [0, 'aab', 0, 2, '\r\n'],
+        [1, 'aab', 1, 2, '\r\nx'],
+        [2, 'aab', 1, 2, '\r\nx'],
+        [3, 'aab', 1, 2, '\r\nx'],
+        [0, 'aab', 1, 2, '\n'],
+    ]
+    const runs:[string, Run, typeof cases][] = [
+        ['typed', userEdit, cases],
+        ['script', script, [...cases, ...scriptCases]],
+    ]
+    for (const [how, run, list] of runs) {
+        for (const [max, value, start, end, text] of list) {
+            const edit = async (el:MdArea|HTMLTextAreaElement) => {
+                el.setAttribute('maxlength', String(max))
+                el.value = value
+                el.focus()
+                el.setSelectionRange(start, end)
+                await selectionSettled()
+                let inputs = 0
+                el.addEventListener('input', () => inputs++)
+                run('insertText', false, text)
+                const after = { value:el.value, fired:inputs > 0 }
+                el.remove()
+                return after
+            }
+            const got = await edit(await scriptEditHost('', 0, 0))
+            const ta = document.createElement('textarea')
+            document.body.append(ta)
+            t.deepEqual(got, await edit(ta), how + ' ' +
+                JSON.stringify([max, value, start, end, text]))
+        }
+    }
+})
+
+test('text goes where a textarea puts it when a deletion joins a pair',
+    async t => {
+        // [maxlength, value, selection start, end]
+        const cases:[number, string, number, number][] = [
+            [99, 'a\ud83dx\ude00', 2, 3],
+            [99, 'a\ud83d\n\ude00', 2, 3],
+            [99, 'a\ud83dx\n\ude00b', 2, 4],
+            // The text is cut before its place is chosen.
+            [4, 'a\ud83dx\ude00', 2, 3],
+            [4, 'a\ud83d\n\ude00', 2, 3],
+        ]
+        const runs = [
+            ['typed', userEdit],
+            ['script', (c:string, u:boolean, v?:string) => {
+                return document.execCommand(c, u, v)
+            }],
+        ] as const
+        for (const [max, value, start, end] of cases) {
+            for (const text of [' ', 'a', '\n', 'a ', ' a']) {
+                for (const [how, run] of runs) {
+                    const el = await scriptEditHost(value, start, end)
+                    el.setAttribute('maxlength', String(max))
+                    await selectionSettled()
+                    run('insertText', false, text)
+                    const got = {
+                        value:el.value,
+                        start:el.selectionStart,
+                        end:el.selectionEnd,
+                    }
+                    el.remove()
+                    const want = textareaEdit(
+                        max, { value, start, end }, 'insertText', text)
+                    t.deepEqual(got, want, how + ' ' +
+                        JSON.stringify([max, value, start, end, text]))
+                }
+            }
+        }
+    }
+)
+
 // A deletion can join the two halves around it into one character,
 // which the cut must not take for inserted text.
 test('maxlength keeps a pair that a deletion joined', async t => {
@@ -3858,10 +3975,10 @@ test('a formatting unwrap applies over maxlength, a wrap does not',
             ]
         }
 
-        t.deepEqual(press('****x', 2, 2, 'b'), ['x', 0, 0, 1],
-            'an empty pair is removed')
-        t.deepEqual(press('***', 1, 1, 'i'), ['*', 0, 0, 1],
-            'an unwrap still over the limit applies')
+        t.deepEqual(press('**ab**', 3, 3, 'b'), ['ab', 1, 1, 1],
+            'a run around the caret is unwrapped, still over the limit')
+        t.deepEqual(press('****x', 2, 2, 'b'), ['****x', 4, 4, 0],
+            'a step out of an empty pair applies')
         t.deepEqual(press('__abc__', 2, 5, 'u'), ['abc', 0, 3, 1],
             'a wrapped selection is unwrapped')
         t.deepEqual(press('abc', 0, 3, 'b'), ['abc', 0, 3, 0],
@@ -6021,40 +6138,6 @@ test('Ctrl/Cmd+B wraps selection in **', async t => {
     el.remove()
 })
 
-test('Ctrl/Cmd+B on empty selection inserts markers',
-    async t => {
-        document.body.insertAdjacentHTML(
-            'beforeend',
-            '<markdown-area id="bold-empty">' +
-            '</markdown-area>'
-        )
-
-        const el = await waitFor('#bold-empty') as MdArea
-        el.focus()
-        document.execCommand('insertText', false, 'ab')
-
-        el.setSelectionRange(1, 1)
-        el.dispatchEvent(formatKey('b'))
-
-        t.equal(
-            el.value,
-            'a****b',
-            'empty selection inserts **** markers'
-        )
-        t.equal(
-            el.selectionStart,
-            3,
-            'caret between markers'
-        )
-        t.equal(
-            el.selectionEnd,
-            3,
-            'caret collapsed between markers'
-        )
-        el.remove()
-    }
-)
-
 test('Ctrl/Cmd+B preserves selected text in value',
     async t => {
         document.body.insertAdjacentHTML(
@@ -7065,11 +7148,11 @@ test('list continuation entry stores the post-edit caret',
         t.equal(el.value, '- a\n- ', 'continued')
         t.equal(el.selectionStart, 6, 'caret after new marker')
 
-        el.dispatchEvent(formatKey('b'))
-        t.equal(el.value, '- a\n- ****', 'bold applied')
+        el.dispatchEvent(formatKey('k'))
+        t.equal(el.value, '- a\n- [](url)', 'link applied')
 
         el.dispatchEvent(undoKey())
-        t.equal(el.value, '- a\n- ', 'undo bold')
+        t.equal(el.value, '- a\n- ', 'undo link')
         t.equal(
             el.selectionStart,
             6,
@@ -7959,6 +8042,44 @@ test('documented formatting example survives undo', async t => {
     t.equal(el.value, 'hello **world**', 'redo reapplies bold')
     t.equal(el.selectionStart, 8, 'redo restores selection start')
     t.equal(el.selectionEnd, 13, 'redo restores selection end')
+    el.remove()
+})
+
+test('documented format command examples', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    const button = document.createElement('button')
+    button.addEventListener('click', () => el.format('bold'))
+    document.body.append(button)
+    // Press the button on a value with its selection drawn as `|`, then
+    // type a text, and draw the result.
+    const press = async (drawn:string, typed = ''):Promise<string> => {
+        const [before, selected, after] = drawn.split('|')
+        const rest = after === undefined ? selected : after
+        const held = after === undefined ? '' : selected
+        el.value = before + held + rest
+        el.setSelectionRange(before.length, before.length + held.length)
+        await selectionSettled()
+        button.focus()
+        button.click()
+        t.ok(el.matches(':focus'), `focus is back after ${drawn}`)
+        if (typed) userEdit('insertText', false, typed)
+        const { value, selectionStart:start, selectionEnd:end } = el
+        return value.slice(0, start) + '|' + (start === end ?
+            '' :
+            value.slice(start, end) + '|') + value.slice(end)
+    }
+
+    t.equal(await press('**bold |text| here**'), '**bold** |text| **here**')
+    t.equal(await press('**world |**'), '**world** |')
+    t.equal(await press('**bo|ld**'), 'bo|ld')
+    t.equal(await press('|', 'a'), '**a|**')
+    t.equal(await press('|', ' a b '), ' **a b** |')
+    t.equal(await press('**a**|', 'b'), '**ab|**')
+
+    const value = await press('|')
+    t.equal(value, '|', 'a pending format changes no value')
+    t.deepEqual(el.activeFormats(), ['bold'], 'and is listed')
+    button.remove()
     el.remove()
 })
 
@@ -11277,15 +11398,17 @@ test('format() toggles the inline markers', async t => {
     }
 })
 
-test('format("code") with an empty selection adds a backtick pair',
+test('format("code") with an empty selection is for the next text',
     async t => {
         const el = await scriptEditHost('one\ntwo', 4, 4)
         t.equal(el.format('code'), true, 'reports a change')
-        t.equal(el.value, 'one\n``two', 'a pair at the caret')
-        selectionIs(t, el, 5, 5, 'is a caret between them')
-        el.format('code')
-        t.equal(el.value, 'one\ntwo', 'again removes the pair')
-        selectionIs(t, el, 4, 4, 'is the caret from before')
+        t.equal(el.value, 'one\ntwo', 'the value is kept')
+        document.execCommand('insertText', false, 'x')
+        t.equal(el.value, 'one\n`x`two', 'the text is code')
+        selectionIs(t, el, 6, 6, 'is a caret before the closing backtick')
+        t.equal(el.format('code'), true, 'again reports a change')
+        t.equal(el.value, 'one\n`x`two', 'again keeps the code')
+        selectionIs(t, el, 7, 7, 'is a caret behind it')
         el.remove()
     })
 
@@ -11323,6 +11446,9 @@ test('format("code") on a fenced block removes its fences', async t => {
         ['```\na\n\n\n```\nb', 4, 7, 'a\n\n\nb', 0, 3],
         // With the newline before the closing fence.
         ['```\na\n\n```\nb', 4, 7, 'a\n\nb', 0, 3],
+        // Part of the code, which stays selected.
+        ['```\na\nb\nc\n```', 4, 7, 'a\nb\nc', 0, 3],
+        ['```\na\nb\nc\n```', 6, 9, 'a\nb\nc', 2, 5],
         // In a list item.
         ['- a\n  ```\n  x\n  ```', 4, 19, '- a\n  x', 4, 7],
     ]
@@ -11363,11 +11489,10 @@ test('format("code") fences the lines between two fenced blocks',
         el.remove()
     })
 
-test('format("code") on part of a fenced block does nothing', async t => {
+test('format("code") over an end of a fenced block, or in one it cannot ' +
+    'unfence, does nothing', async t => {
     // [value, start, end]
     const cases:[string, number, number][] = [
-        ['```\na\nb\nc\n```', 4, 7],
-        ['```\na\nb\nc\n```', 6, 9],
         // With the opening or the closing fence.
         ['```\na\nb\n```', 0, 5],
         ['```\na\nb\n```', 6, 11],
@@ -11389,6 +11514,27 @@ test('format("code") on part of a fenced block does nothing', async t => {
         selectionIs(t, el, start, end, 'is kept')
         el.remove()
     }
+})
+
+test('format("code") at a caret in a fenced block is one edit', async t => {
+    const value = 'x\n\n```js\none\ntwo\n```\n\ny'
+    const el = await scriptEditHost(value, 14, 14)
+    const seen:string[] = []
+    el.addEventListener('input', () => seen.push(el.value))
+    t.deepEqual(el.activeFormats(), ['code'], 'the caret is in the code')
+
+    // Taking markers off applies over the limit.
+    el.setAttribute('maxlength', '1')
+    t.equal(el.format('code'), true, 'reports a change')
+    t.equal(el.value, 'x\n\none\ntwo\n\ny', 'the fences are gone')
+    selectionIs(t, el, 8, 8, 'is the same place in the code')
+    t.deepEqual(el.activeFormats(), [], 'code is then off')
+    t.deepEqual(seen, [el.value], 'one input event')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, value, 'one undo gives back the block')
+    selectionIs(t, el, 14, 14, 'is the caret from before')
+    el.remove()
 })
 
 test('format("code") fences a whole unclosed fenced block', async t => {
@@ -11440,6 +11586,36 @@ test('format("link") selects the url placeholder', async t => {
     t.equal(el.value, 'see [docs](url) now', 'the selection is the text')
     selectionIs(t, el, 11, 14, 'is the url')
     el.remove()
+})
+
+test('format("link") on a link takes it off', async t => {
+    // [value, start, end, result, start, end]
+    const cases:[string, number, number, string, number, number][] = [
+        ['see [docs](url) now', 6, 8, 'see docs now', 4, 8],
+        ['see [docs](url) now', 7, 7, 'see docs now', 6, 6],
+        ['see [docs](url) now', 12, 12, 'see docs now', 8, 8],
+    ]
+    for (const [value, start, end, result, from, to] of cases) {
+        const el = await scriptEditHost(value, start, end)
+        // Shorter than the result: an unwrap applies over the limit.
+        el.setAttribute('maxlength', '1')
+        t.deepEqual(el.activeFormats(), ['link'], 'link is listed')
+        const seen:string[] = []
+        el.addEventListener('input', () => seen.push(el.value))
+
+        t.equal(el.format('link'), true, 'reports a change')
+        t.equal(el.value, result, `unwraps at ${start}..${end}`)
+        selectionIs(t, el, from, to, 'is in the text')
+        t.deepEqual(el.activeFormats(), [], 'link is not listed after it')
+        t.deepEqual(seen, [result], 'one input, after the change')
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, value, 'one undo gives back the link')
+        selectionIs(t, el, start, end, 'before the command is back')
+        el.dispatchEvent(redoKeyY())
+        t.equal(el.value, result, 'one redo takes it off again')
+        el.remove()
+    }
 })
 
 test('format() is one undo step and one input event', async t => {
@@ -11526,6 +11702,150 @@ test('format() refuses a wrap over maxlength, not an unwrap', async t => {
     el.remove()
 })
 
+test('a shortcut and format() split a run the same way', async t => {
+    const mod = isMac() ? { metaKey:true } : { ctrlKey:true }
+    const cases:[string, FormatCommand, string][] = [
+        ['b', 'bold', '**'],
+        ['i', 'italic', '*'],
+        ['u', 'underline', '__'],
+    ]
+    for (const [key, command, m] of cases) {
+        const at = m.length + 5
+        const presses = [
+            (el:MdArea) => pressKey(el, key, mod),
+            (el:MdArea) => el.format(command),
+        ]
+        for (const press of presses) {
+            const el = await scriptEditHost(
+                `${m}bold text here${m}`, at, at + 4)
+            press(el)
+            t.equal(el.value, `${m}bold${m} text ${m}here${m}`,
+                `${command} takes the format off the selected text`)
+            selectionIs(t, el, at + m.length, at + m.length + 4,
+                'covers the same text')
+            el.remove()
+        }
+    }
+})
+
+test('taking a format off part of a run is one edit', async t => {
+    const value = '**bold text here**'
+    const el = await scriptEditHost(value, 7, 11)
+    const seen:string[] = []
+    el.addEventListener('input', () => seen.push(el.value))
+    t.equal(el.format('bold'), true, 'reports a change')
+    t.deepEqual(seen, ['**bold** text **here**'], 'one input event')
+
+    el.dispatchEvent(undoKey())
+    t.equal(el.value, value, 'one undo gives back the value')
+    selectionIs(t, el, 7, 11, 'is back')
+    el.remove()
+})
+
+/** `format()` and the shortcut, as two ways to press Bold. */
+const BOLD:[string, (el:MdArea) => void][] = [
+    ['format()', el => { el.format('bold') }],
+    ['shortcut', el => { el.dispatchEvent(formatKey('b')) }],
+]
+
+test('a step out of a run only moves the caret', async t => {
+    for (const [name, bold] of BOLD) {
+        const el = await scriptEditHost('one ', 4, 4)
+        document.execCommand('insertText', false, '**two**')
+        el.setSelectionRange(9, 9)
+        await selectionSettled()
+        const log = formatLog(el)
+
+        bold(el)
+        t.equal(el.value, 'one **two**', `${name}: the value is kept`)
+        selectionIs(t, el, 11, 11, 'is a caret behind the run')
+        t.deepEqual(log, ['[] one **two** @11'],
+            `${name}: a formatchange and no input event`)
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'one ', `${name}: undo takes back the typing`)
+        el.remove()
+    }
+})
+
+test('a step out reports a change and takes focus', async t => {
+    const el = await scriptEditHost('**two**', 5, 5)
+    const changes:string[] = []
+    el.addEventListener('change', () => changes.push(el.value))
+    await withoutFocus(async () => {
+        t.equal(el.format('bold'), true, 'reports a change')
+        t.ok(document.activeElement === el, 'the host has focus')
+        selectionIs(t, el, 7, 7, 'is behind the run')
+        await selectionSettled()
+        selectionIs(t, el, 7, 7, 'stays there')
+    })
+    el.blur()
+    t.deepEqual(changes, [], 'no change event, as the value is the same')
+    el.remove()
+})
+
+test('text typed after a step out is outside the run', async t => {
+    for (const [name, bold] of BOLD) {
+        const el = await scriptEditHost('**two**', 5, 5)
+        bold(el)
+        await selectionSettled()
+        userEdit('insertText', false, 'x')
+        t.equal(el.value, '**two**x', name)
+        t.deepEqual(el.activeFormats(), [], `${name}: it is plain`)
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, '**two**', `${name}: undo takes back the text`)
+        selectionIs(t, el, 7, 7, 'is behind the run')
+        el.remove()
+    }
+})
+
+test('a command at a caret in a run is one edit', async t => {
+    const cases:[string, number, string, number][] = [
+        // A step out that moves the space
+        ['**world **', 8, '**world** ', 10],
+        // The run loses its markers
+        ['a **b c** d', 6, 'a b c d', 4],
+    ]
+    for (const [value, at, expected, caret] of cases) {
+        for (const [name, bold] of BOLD) {
+            const el = await scriptEditHost(value, at, at)
+            // Neither makes the value longer.
+            el.setAttribute('maxlength', '1')
+            await selectionSettled()
+            t.deepEqual(el.activeFormats(), ['bold'], 'it is bold')
+            const seen:string[] = []
+            el.addEventListener('input', () => seen.push(el.value))
+
+            bold(el)
+            t.deepEqual(seen, [expected], `${name}: one input event`)
+            selectionIs(t, el, caret, caret, 'keeps its place')
+            t.deepEqual(el.activeFormats(), [], `${name}: no longer bold`)
+
+            el.dispatchEvent(undoKey())
+            t.equal(el.value, value, `${name}: undo gives back the value`)
+            selectionIs(t, el, at, at, 'is back')
+            el.dispatchEvent(undoKey())
+            t.equal(el.value, value, `${name}: it was one step`)
+            el.remove()
+        }
+    }
+})
+
+test('maxlength refuses the markers of a split, not a removal', async t => {
+    const value = '**bold text here**'
+    const el = await scriptEditHost(value, 7, 11)
+    el.setAttribute('maxlength', String(value.length))
+    t.equal(el.format('bold'), false, 'a split past the limit is refused')
+    t.equal(el.value, value, 'the value is kept')
+    selectionIs(t, el, 7, 11, 'is kept')
+
+    el.setAttribute('maxlength', '1')
+    el.setSelectionRange(2, 16)
+    t.equal(el.format('bold'), true, 'a removal applies over the limit')
+    t.equal(el.value, 'bold text here', 'the markers are gone')
+    el.remove()
+})
+
 test('format() from a button acts on the selection and takes focus',
     async t => {
         const el = await scriptEditHost('one two', 4, 7)
@@ -11574,7 +11894,8 @@ test('format() takes a page write made just before it', async t => {
     el.textContent = 'page'
     el.setSelectionRange(0, 4)
     el.textContent = 'write'
-    el.format('bold')
+    el.format('heading')
+    t.equal(el.value, '### write', 'the command acts on the write')
     el.dispatchEvent(undoKey())
     t.equal(el.value, 'write', 'undo takes back only the format')
     el.remove()
@@ -11595,6 +11916,23 @@ test('a shortcut and its command do the same', async t => {
         ['*one*', 1, 4],
         ['__one__', 2, 5],
         ['one\ntwo', 1, 5],
+        ['[one](url)', 2, 3],
+        ['[one](url)', 2, 2],
+        ['[one](url)', 7, 7],
+        // Inside a run
+        ['**one two**', 6, 9],
+        ['*one two*', 1, 4],
+        ['__one two__', 6, 9],
+        // A caret in a run, at its end and behind a space there
+        ['**one two**', 5, 5],
+        ['*one two*', 4, 4],
+        ['__one two__', 5, 5],
+        ['**one**', 5, 5],
+        ['*one*', 4, 4],
+        ['__one__', 5, 5],
+        ['**one **', 6, 6],
+        ['*one *', 5, 5],
+        ['__one __', 6, 6],
         // A wrap passes the maxlength below.
         ['one two three', 0, 13],
     ]
@@ -11668,6 +12006,1107 @@ test('format() keeps the result selected on a host without focus',
         }
         hidden.remove()
     })
+
+// -- Pending formats --
+
+/** The plain text `ab` with the caret in the middle, all settled. */
+async function pendingHost ():Promise<MdArea> {
+    const el = await scriptEditHost('ab', 1, 1)
+    await selectionSettled()
+    return el
+}
+
+test('a command at a bare caret makes its format pending', async t => {
+    const commands:FormatCommand[] = ['bold', 'italic', 'underline', 'code']
+    for (const command of commands) {
+        const el = await scriptEditHost('', 0, 0)
+        document.execCommand('insertText', false, 'ab')
+        el.setSelectionRange(1, 1)
+        await selectionSettled()
+        const inputs = countInputs(el)
+
+        t.equal(el.format(command), true, `${command} reports a change`)
+        t.equal(el.value, 'ab', 'the value is kept')
+        t.equal(inputs(), 0, 'no input event')
+        selectionIs(t, el, 1, 1, 'is kept')
+        t.deepEqual(el.activeFormats(), [command], 'it is listed')
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, '', 'it added no undo step')
+        el.remove()
+    }
+})
+
+test('a command that makes a format pending takes focus', async t => {
+    const el = await pendingHost()
+    await withoutFocus(async () => {
+        t.equal(el.format('bold'), true, 'reports a change')
+        t.ok(document.activeElement === el, 'the host has focus')
+        await selectionSettled()
+        t.deepEqual(el.activeFormats(), ['bold'], 'it is still listed')
+    })
+    el.remove()
+})
+
+test('the same command again drops the pending format', async t => {
+    for (const [name, bold] of BOLD) {
+        const el = await pendingHost()
+        bold(el)
+        t.deepEqual(el.activeFormats(), ['bold'], `${name}: pending`)
+        bold(el)
+        t.deepEqual(el.activeFormats(), [], `${name}: dropped`)
+        t.equal(el.format('bold'), true, `${name}: pending again`)
+        t.equal(el.format('bold'), true, 'dropping it reports a change')
+        userEdit('insertText', false, 'x')
+        t.equal(el.value, 'axb', `${name}: typed text is plain`)
+        el.remove()
+    }
+})
+
+test('inserted text takes a pending format up in one step', async t => {
+    const ways:[string, () => void][] = [
+        ['typing', () => { userEdit('insertText', false, 'x') }],
+        ['script', () => { document.execCommand('insertText', false, 'x') }],
+    ]
+    for (const [name, insert] of ways) {
+        const el = await scriptEditHost('', 0, 0)
+        // Typed text right before must not join the step.
+        typeChars('ab')
+        el.setSelectionRange(1, 1)
+        await selectionSettled()
+        el.format('bold')
+        await selectionSettled()
+        const seen:string[] = []
+        el.addEventListener('input', () => seen.push(el.value))
+
+        insert()
+        t.deepEqual(seen, ['a**x**b'], `${name}: one input event`)
+        selectionIs(t, el, 4, 4, 'is after the text')
+        t.deepEqual(el.activeFormats(), ['bold'], `${name}: still bold`)
+        await selectionSettled()
+        await nextFrame()
+        selectionIs(t, el, 4, 4, 'stays there')
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'ab', `${name}: undo gives back the value`)
+        selectionIs(t, el, 1, 1, 'is back')
+        t.deepEqual(el.activeFormats(), [], `${name}: nothing is pending`)
+        await selectionSettled()
+        userEdit('insertText', false, 'y')
+        t.equal(el.value, 'ayb', `${name}: text after the undo is plain`)
+        el.dispatchEvent(undoKey())
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, '', `${name}: the typing before is its own step`)
+        el.remove()
+    }
+})
+
+test('text typed after a pending format stays in its run', async t => {
+    for (const pause of [false, true]) {
+        const el = await scriptEditHost('', 0, 0)
+        await selectionSettled()
+        el.format('bold')
+        for (const char of 'a b') {
+            userEdit('insertText', false, char)
+            if (pause) await selectionSettled()
+        }
+        t.equal(el.value, '**a b**', 'one run')
+        selectionIs(t, el, 5, 5, 'is before the closing marker')
+        el.remove()
+    }
+})
+
+test('after a pending format is typed, the command steps out', async t => {
+    const el = await scriptEditHost('', 0, 0)
+    await selectionSettled()
+    el.format('bold')
+    userEdit('insertText', false, 'a')
+    await selectionSettled()
+    el.format('bold')
+    await selectionSettled()
+    t.deepEqual(el.activeFormats(), [], 'bold is not listed')
+    userEdit('insertText', false, 'b')
+    t.equal(el.value, '**a**b', 'the next text is plain')
+    el.remove()
+})
+
+test('two commands called without focus are both pending', async t => {
+    const el = await pendingHost()
+    const other = document.createElement('input')
+    document.body.appendChild(other)
+    for (const command of ['bold', 'italic'] as const) {
+        other.focus()
+        await selectionSettled()
+        t.equal(el.format(command), true, `${command} reports a change`)
+        await selectionSettled()
+    }
+    t.deepEqual(el.activeFormats(), ['bold', 'italic'], 'both are listed')
+    userEdit('insertText', false, 'x')
+    t.equal(el.value, 'a***x***b', 'the text has both')
+    t.deepEqual(el.activeFormats(), ['bold', 'italic'], 'both are active')
+    other.remove()
+    el.remove()
+})
+
+test('a pending format stays while another control has focus', async t => {
+    // At offset 0 too, where Chromium puts the caret on focus
+    for (const at of [0, 1]) {
+        const el = await scriptEditHost('ab', at, at)
+        await selectionSettled()
+        el.format('italic')
+        await withoutFocus(async () => {
+            await selectionSettled()
+            t.deepEqual(el.activeFormats(), ['italic'], 'it is listed')
+            el.focus()
+            await selectionSettled()
+            t.deepEqual(el.activeFormats(), ['italic'], 'and with focus')
+            userEdit('insertText', false, 'x')
+        })
+        t.equal(el.value, 'ab'.slice(0, at) + '*x*' + 'ab'.slice(at),
+            'typed text takes it up')
+        el.remove()
+    }
+})
+
+test('each other change drops the pending formats', async t => {
+    const drops:[string, (el:MdArea) => void][] = [
+        ['setSelectionRange()', el => el.setSelectionRange(2, 2)],
+        ['a selection', el => el.setSelectionRange(1, 2)],
+        ['select()', el => el.select()],
+        ['a caret the user moves', el => userCaret(el, 2)],
+        ['a deletion', () => { userEdit('delete') }],
+        ['a script deletion', () => { document.execCommand('delete') }],
+        ['a line break', () => { userEdit('insertLineBreak') }],
+        ['undo', el => { el.dispatchEvent(undoKey()) }],
+        ['redo', el => { el.dispatchEvent(redoKeyY()) }],
+        ['a write to value', el => { el.value = 'cd' }],
+        ['the same value', el => { el.value = 'ab' }],
+        ['setRangeText()', el => el.setRangeText('x', 2, 2)],
+        ['a page write', el => { el.textContent = 'cd' }],
+        ['disabled', el => { el.toggleAttribute('disabled', true) }],
+        ['readonly', el => { el.toggleAttribute('readonly', true) }],
+        ['link', el => { el.format('link') }],
+        ['a line command', el => { el.format('heading') }],
+    ]
+    for (const [name, drop] of drops) {
+        const el = await scriptEditHost('', 0, 0)
+        for (const text of ['a', 'b', 'c']) {
+            document.execCommand('insertText', false, text)
+        }
+        // `ab`, with a step to undo and one to redo
+        el.dispatchEvent(undoKey())
+        el.setSelectionRange(1, 1)
+        await selectionSettled()
+        el.format('bold')
+        el.format('code')
+        await selectionSettled()
+        t.deepEqual(el.activeFormats(), ['bold', 'code'],
+            `${name}: pending before`)
+
+        drop(el)
+        const isLate = name === 'a caret the user moves'
+        for (const settled of isLate ? [true] : [false, true]) {
+            if (settled) await selectionSettled()
+            const formats = el.activeFormats()
+            t.ok(!formats.includes('bold') && !formats.includes('code'),
+                `${name} drops both`)
+        }
+
+        // Back to the caret where they were pending
+        el.removeAttribute('disabled')
+        el.removeAttribute('readonly')
+        el.focus()
+        el.setSelectionRange(1, 1)
+        await selectionSettled()
+        t.deepEqual(el.activeFormats().filter(it => it !== 'heading'), [],
+            `${name}: they do not come back`)
+        userEdit('insertText', false, 'x')
+        t.ok(el.value.includes('x') && !/[*`]/.test(el.value),
+            `${name}: typed text is plain`)
+        el.remove()
+    }
+})
+
+test('an Enter that edits a list drops a pending format', async t => {
+    const el = await scriptEditHost('- a', 3, 3)
+    await selectionSettled()
+    el.format('bold')
+    el.dispatchEvent(enterKey())
+    t.deepEqual(el.activeFormats(), ['unordered-list'], 'not listed')
+    await selectionSettled()
+    userEdit('insertText', false, 'x')
+    t.equal(el.value, '- a\n- x', 'the new item is plain')
+    el.remove()
+})
+
+test('a form reset drops a pending format', async t => {
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<form id="pending-form">' +
+            '<markdown-area id="pending-reset" name="r">ab</markdown-area>' +
+        '</form>'
+    )
+    const el = await waitFor('#pending-reset') as MdArea
+    el.focus()
+    el.setSelectionRange(1, 1)
+    await selectionSettled()
+    el.format('bold')
+    const form = document.getElementById('pending-form') as HTMLFormElement
+    form.reset()
+    t.deepEqual(el.activeFormats(), [], 'not listed')
+    await selectionSettled()
+    userEdit('insertText', false, 'x')
+    t.equal(el.value.length, 3, 'typed text is plain')
+    form.remove()
+})
+
+test('a change that leaves the caret alone drops a pending format',
+    async t => {
+        type Restorable = MdArea&{
+            formStateRestoreCallback(state:string, mode:string):void;
+        }
+        const drops:[string, string, number, (el:MdArea) => void][] = [
+            ['a line command', '# Title', 0, el => { el.format('heading') }],
+            ['a restore of the form state', 'ab', 1, el => {
+                (el as Restorable).formStateRestoreCallback('ab', 'restore')
+            }],
+            ['an Enter with no room', '- a', 3, el => {
+                el.setAttribute('maxlength', '3')
+                el.dispatchEvent(enterKey())
+            }],
+        ]
+        for (const [name, value, at, drop] of drops) {
+            const el = await scriptEditHost(value, at, at)
+            await selectionSettled()
+            el.format('bold')
+            const log = formatLog(el)
+            drop(el)
+            selectionIs(t, el, at, at, 'is where it was')
+            t.ok(!el.activeFormats().includes('bold'), `${name}: dropped`)
+            t.equal(log.filter(it => it !== 'input').length, 1,
+                `${name}: one formatchange`)
+            el.remove()
+        }
+
+        const el = await pendingHost()
+        el.format('bold')
+        await withoutFocus(async () => {
+            el.textContent = 'cd'
+            await selectionSettled()
+            t.deepEqual(el.activeFormats(), [],
+                'a page write without focus: dropped')
+        })
+        el.remove()
+    })
+
+test('a refused command keeps a pending format', async t => {
+    const el = await pendingHost()
+    el.format('bold')
+    el.setAttribute('maxlength', '2')
+    t.equal(el.format('heading'), false, 'it does not fit')
+    t.deepEqual(el.activeFormats(), ['bold'], 'the pending one is listed')
+    el.remove()
+})
+
+test('each shortcut sets and drops a pending format', async t => {
+    const cases:[string, FormatCommand, string][] = [
+        ['b', 'bold', '**'],
+        ['i', 'italic', '*'],
+        ['u', 'underline', '__'],
+    ]
+    for (const [letter, command, m] of cases) {
+        const el = await scriptEditHost('a ', 2, 2)
+        await selectionSettled()
+        el.dispatchEvent(formatKey(letter))
+        t.equal(el.value, 'a ', 'the value is kept')
+        t.deepEqual(el.activeFormats(), [command], `${command} is set`)
+        el.dispatchEvent(formatKey(letter))
+        t.deepEqual(el.activeFormats(), [], `${command} is dropped`)
+        el.dispatchEvent(formatKey(letter))
+        userEdit('insertText', false, 'x')
+        t.equal(el.value, `a ${m}x${m}`, 'typed text takes it up')
+        el.remove()
+    }
+})
+
+test('no format gets pending where format() does nothing', async t => {
+    for (const lock of ['disabled', 'readonly', 'composition']) {
+        const el = await pendingHost()
+        if (lock === 'composition') compose(el, 'start')
+        else el.setAttribute(lock, '')
+        const log = formatLog(el)
+        t.equal(el.format('bold'), false, `${lock}: false`)
+        t.deepEqual(el.activeFormats(), [], `${lock}: nothing is listed`)
+        t.deepEqual(log, [], `${lock}: no event`)
+        el.remove()
+    }
+})
+
+test('formatchange fires when a pending format is set or dropped',
+    async t => {
+        const el = await pendingHost()
+        const log = formatLog(el)
+        el.format('bold')
+        t.deepEqual(log, ['[bold] ab @1'], 'set')
+        el.format('bold')
+        t.deepEqual(log.slice(1), ['[] ab @1'], 'dropped by the command')
+
+        el.format('bold')
+        await selectionSettled()
+        log.length = 0
+        userEdit('insertText', false, 'x')
+        await selectionSettled()
+        await nextFrame()
+        t.deepEqual(log, ['input'], 'none when typed text takes it up')
+
+        el.setSelectionRange(0, 0)
+        log.length = 0
+        el.format('italic')
+        el.setSelectionRange(1, 1)
+        await selectionSettled()
+        t.deepEqual(log, ['[italic] a**x**b @0', '[] a**x**b @1'],
+            'dropped by a caret move')
+
+        log.length = 0
+        el.format('code')
+        el.setAttribute('readonly', '')
+        t.deepEqual(log, ['[code] a**x**b @1', '[] a**x**b @1'],
+            'dropped by readonly')
+        el.removeAttribute('readonly')
+        el.focus()
+
+        el.setSelectionRange(0, 0)
+        el.format('code')
+        log.length = 0
+        userEdit('insertLineBreak')
+        await selectionSettled()
+        t.deepEqual(log, ['input', '[] \na**x**b @1'],
+            'dropped by an edit, after its input')
+        el.remove()
+    })
+
+test('formatchange fires for a pending format an edit cannot take up',
+    async t => {
+        const el = await pendingHost()
+        el.setAttribute('maxlength', '2')
+        el.format('bold')
+        const log = formatLog(el)
+        userEdit('insertText', false, 'x')
+        t.equal(el.value, 'ab', 'the text does not fit')
+        t.deepEqual(log, ['[] ab @1'], 'dropped, with no input')
+        el.remove()
+    })
+
+/**
+ * An edit as the browser makes it for a paste or a drop, with the events
+ * it fires. A drop puts the caret at `at` first, and leaves its text
+ * selected.
+ */
+function browserInsert (
+    el:MdArea,
+    inputType:'insertFromPaste'|'insertFromDrop',
+    text:string,
+    at?:number,
+):void {
+    if (at !== undefined) userCaret(el, at)
+    el.dispatchEvent(new InputEvent('beforeinput',
+        { inputType, bubbles:true, cancelable:true }))
+    const range = document.getSelection()!.getRangeAt(0)
+    range.deleteContents()
+    range.insertNode(document.createTextNode(text))
+    if (inputType === 'insertFromPaste') range.collapse(false)
+    el.dispatchEvent(new InputEvent('input', { inputType, bubbles:true }))
+}
+
+test('a composition takes a pending format up when it ends', async t => {
+    const ends:[string, (el:MdArea) => void][] = [
+        ['its end', el => compose(el, 'end')],
+        ['a blur', el => el.blur()],
+        ['disabled', el => { el.toggleAttribute('disabled', true) }],
+        ['readonly', el => { el.toggleAttribute('readonly', true) }],
+    ]
+    for (const [name, end] of ends) {
+        const el = await pendingHost()
+        el.format('bold')
+        await selectionSettled()
+        const log = formatLog(el)
+
+        compose(el, 'start')
+        userEdit('insertText', false, 'n')
+        await selectionSettled()
+        userEdit('insertText', false, 'i')
+        await twoFrames()
+        t.equal(el.value, 'anib', `${name}: no markers while it runs`)
+        t.deepEqual(el.activeFormats(), ['bold'], 'bold is still listed')
+        t.deepEqual(log, ['input', 'input'], 'and no formatchange')
+
+        end(el)
+        t.equal(el.value, 'a**ni**b', `${name}: the text has markers`)
+        t.deepEqual(log.slice(2), ['input'], `${name}: one more input`)
+        selectionIs(t, el, 5, 5, 'is before the closing marker')
+        await selectionSettled()
+        await twoFrames()
+        t.equal(serializeNodes(contentNodes(el)), renderPreview(el.value),
+            `${name}: rendered`)
+        t.deepEqual(log.slice(3), [], `${name}: nothing more`)
+
+        el.removeAttribute('disabled')
+        el.removeAttribute('readonly')
+        el.focus()
+        selectionIs(t, el, 5, 5, 'is there with focus too')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'ab', `${name}: one undo step`)
+        selectionIs(t, el, 1, 1, 'is back')
+        t.deepEqual(el.activeFormats(), [], `${name}: nothing pending`)
+        el.remove()
+    }
+})
+
+test('a composition that takes no pending format up', async t => {
+    const cases:[string, string, FormatCommand[], (el:MdArea) => void][] = [
+        ['only whitespace', 'a\u3000b', ['bold'], () => {
+            userEdit('insertText', false, '\u3000')
+        }],
+        ['cancelled', 'ab', ['bold'], () => {
+            userEdit('insertText', false, 'n')
+            userEdit('delete')
+        }],
+        ['no edit', 'ab', ['bold'], () => {}],
+        ['a caret moved by script', 'axb', [], el => {
+            el.setSelectionRange(0, 0)
+            el.setSelectionRange(1, 1)
+            userEdit('insertText', false, 'x')
+        }],
+        ['ended with the caret elsewhere', 'ab', [], el => {
+            userCaret(el, 2)
+        }],
+        ['no room for the markers', 'axb', [], el => {
+            el.setAttribute('maxlength', '4')
+            userEdit('insertText', false, 'x')
+        }],
+        ['no room for the text', 'ab', [], el => {
+            el.setAttribute('maxlength', '2')
+            userEdit('insertText', false, 'x')
+        }],
+    ]
+    for (const [name, value, formats, edit] of cases) {
+        const el = await pendingHost()
+        el.format('bold')
+        await selectionSettled()
+        compose(el, 'start')
+        edit(el)
+        await selectionSettled()
+        compose(el, 'end')
+        t.equal(el.value, value, `${name}: the text is plain`)
+        t.deepEqual(el.activeFormats(), formats, `${name}: listed`)
+        await selectionSettled()
+        t.deepEqual(el.activeFormats(), formats, `${name}: and later`)
+        el.remove()
+    }
+})
+
+test('a paste and a drop take a pending format up', async t => {
+    for (const [inputType, at, value, caret] of [
+        ['insertFromPaste', undefined, 'a**x y**b', 6],
+        ['insertFromDrop', 2, 'ab**x y**', 7],
+        ['insertFromDrop', 1, 'a**x y**b', 6],
+    ] as const) {
+        const el = await pendingHost()
+        el.format('bold')
+        await selectionSettled()
+        const inputs = countInputs(el)
+
+        browserInsert(el, inputType, 'x y', at)
+        t.equal(el.value, value, `${inputType}: the text has markers`)
+        t.equal(inputs(), 1, 'one input event')
+        selectionIs(t, el, caret, caret, 'is after the text')
+        t.deepEqual(el.activeFormats(), ['bold'], 'it is bold')
+
+        await selectionSettled()
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'ab', `${inputType}: one undo step`)
+        selectionIs(t, el, at ?? 1, at ?? 1, 'is where the text went in')
+        el.remove()
+    }
+})
+
+test('a drop that a page cancels ends a pending format', async t => {
+    const el = await pendingHost()
+    el.format('bold')
+    userCaret(el, 2)
+    el.dispatchEvent(new InputEvent('beforeinput',
+        { inputType:'insertFromDrop', bubbles:true, cancelable:true }))
+    await selectionSettled()
+    t.deepEqual(el.activeFormats(), [], 'the caret has moved')
+    userEdit('insertText', false, 'x')
+    t.equal(el.value, 'abx', 'typed text is plain')
+    el.remove()
+})
+
+test('pasted text of several lines ends a pending format', async t => {
+    const el = await pendingHost()
+    el.format('bold')
+    const log = formatLog(el)
+    browserInsert(el, 'insertFromPaste', 'x\ny')
+    t.equal(el.value, 'ax\nyb', 'the text is plain')
+    t.deepEqual(el.activeFormats(), [], 'bold is not listed')
+    t.deepEqual(log, ['input', '[] ax\nyb @4'], 'one formatchange')
+    el.remove()
+})
+
+test('typed whitespace leaves a format pending', async t => {
+    for (const pause of [false, true]) {
+        const el = await pendingHost()
+        el.format('bold')
+        await selectionSettled()
+        const log = formatLog(el)
+        for (const char of '  ') {
+            userEdit('insertText', false, char)
+            if (pause) await selectionSettled()
+            t.deepEqual(el.activeFormats(), ['bold'], 'bold is listed')
+        }
+        await selectionSettled()
+        await nextFrame()
+        t.deepEqual(log, ['input', 'input'], 'no formatchange')
+        userEdit('insertText', false, 'x')
+        t.equal(el.value, 'a  **x**b', 'the word takes it up')
+
+        await selectionSettled()
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'a  b', 'in a step of its own')
+        t.deepEqual(el.activeFormats(), [], 'which undo does not keep')
+        el.remove()
+    }
+})
+
+test('dropped whitespace leaves a format pending', async t => {
+    const el = await pendingHost()
+    el.format('bold')
+    browserInsert(el, 'insertFromDrop', ' ', 2)
+    t.equal(el.value, 'ab ', 'it is plain')
+    selectionIs(t, el, 3, 3, 'is after it')
+    t.deepEqual(el.activeFormats(), ['bold'], 'bold is listed')
+    el.remove()
+})
+
+test('maxlength leaves out the markers of a pending format first',
+    async t => {
+        const cases:[string, string, string][] = [
+            ['3', 'x', 'axb'],
+            ['6', 'x', 'axb'],
+            ['7', 'x', 'a**x**b'],
+            ['2', 'x', 'ab'],
+            ['2', ' ', 'ab'],
+        ]
+        for (const [max, text, value] of cases) {
+            const el = await pendingHost()
+            el.setAttribute('maxlength', max)
+            el.format('bold')
+            const inputs = countInputs(el)
+            userEdit('insertText', false, text)
+            t.equal(el.value, value, `maxlength ${max}`)
+            t.equal(inputs(), value === 'ab' ? 0 : 1, 'input events')
+            t.deepEqual(el.activeFormats(),
+                value.includes('*') ? ['bold'] : [], 'listed')
+            el.remove()
+        }
+    })
+
+// -- activeFormats() --
+
+test('activeFormats() answers for the selection of a focused host',
+    async t => {
+        const el = await scriptEditHost('> **bold** and *it*', 5, 5)
+        t.deepEqual(el.activeFormats(), ['bold', 'quote'], 'in the bold')
+        el.setSelectionRange(15, 19)
+        t.deepEqual(el.activeFormats(), ['italic', 'quote'],
+            'the italic selected')
+        el.setSelectionRange(0, 19)
+        t.deepEqual(el.activeFormats(), ['quote'], 'all of it')
+        el.remove()
+    })
+
+test('activeFormats() answers for the selection an unfocused host keeps',
+    async t => {
+        const el = await scriptEditHost('plain **bold**', 9, 9)
+        const other = document.createElement('input')
+        document.body.appendChild(other)
+        other.focus()
+        t.equal(document.activeElement, other, 'another control has focus')
+        t.deepEqual(el.activeFormats(), ['bold'], 'the kept caret')
+        el.setSelectionRange(2, 2)
+        t.deepEqual(el.activeFormats(), [], 'a caret set meanwhile')
+        t.equal(document.activeElement, other, 'focus stays')
+        other.remove()
+        el.remove()
+    })
+
+test('activeFormats() answers on a disabled and a readonly host',
+    async t => {
+        for (const attribute of ['disabled', 'readonly']) {
+            const el = await scriptEditHost('plain **bold**', 9, 9)
+            el.setAttribute(attribute, '')
+            t.deepEqual(el.activeFormats(), ['bold'], attribute)
+            await nextTask()
+            t.deepEqual(el.activeFormats(), ['bold'],
+                `${attribute}, a task later`)
+            el.remove()
+        }
+    })
+
+test('activeFormats() lists a heading that is not level three', async t => {
+    const el = await scriptEditHost('# Title', 4, 4)
+    t.deepEqual(el.activeFormats(), ['heading'], 'on the title')
+    el.format('heading')
+    t.equal(el.value, 'Title', 'the command takes the marker off')
+    t.deepEqual(el.activeFormats(), [], 'and is then inactive')
+    el.remove()
+})
+
+test('activeFormats() returns a new array each time', async t => {
+    const el = await scriptEditHost('**bold**', 4, 4)
+    const first = el.activeFormats()
+    first.push('link')
+    t.deepEqual(el.activeFormats(), ['bold'], 'the next answer is its own')
+    el.remove()
+})
+
+test('activeFormats() answers for a page write made just before it',
+    async t => {
+        const el = await scriptEditHost('plain', 0, 5)
+        el.textContent = '- item'
+        t.deepEqual(el.activeFormats(), ['unordered-list'], 'the new text')
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'plain', 'the write is an undo step of its own')
+        el.remove()
+    })
+
+test('a host whose setup threw has no activeFormats()', async t => {
+    const reports = catchReports()
+    const faulty = setupFaultHighlighter()
+    const el = document.createElement('markdown-area') as MdArea
+    el.id = 'failed-setup-active'
+    try {
+        useHighlighter(faulty)
+        document.body.appendChild(el)
+        t.ok(reports.errors.length > 0, 'the setup threw')
+        t.ok(!('activeFormats' in el), 'activeFormats is removed')
+
+        faulty.armed = false
+        useHighlighter(null)
+        await nextFrame()
+        t.equal(typeof el.activeFormats, 'function',
+            'a later setup defines it')
+    } finally {
+        reports.restore()
+        useHighlighter(null)
+        el.remove()
+    }
+})
+
+// -- markdown-area:formatchange --
+
+/** Put the caret at `offset` as a click does, not through the element. */
+function userCaret (el:MdArea, offset:number):void {
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    let rest = offset
+    while (walker.nextNode()) {
+        const node = walker.currentNode as Text
+        if (rest <= node.length) {
+            document.getSelection()!.collapse(node, rest)
+            return
+        }
+        rest -= node.length
+    }
+}
+
+/**
+ * The host's `input` and formatchange events from now on. The second kind
+ * is logged as the formats, value and start that its listener reads.
+ */
+function formatLog (el:MdArea):string[] {
+    const log:string[] = []
+    el.addEventListener('input', () => log.push('input'))
+    el.addEventListener('markdown-area:formatchange', () => {
+        const formats = el.activeFormats().join(' ')
+        log.push(`[${formats}] ${el.value} @${el.selectionStart}`)
+    })
+    return log
+}
+
+/** Focus another control while `run` runs. */
+async function withoutFocus (run:() => void|Promise<void>):Promise<void> {
+    const other = document.createElement('input')
+    document.body.appendChild(other)
+    other.focus()
+    await run()
+    other.remove()
+}
+
+test('formatchange fires when a caret move changes the formats', async t => {
+    const el = await scriptEditHost('plain **bold**', 0, 0)
+    await selectionSettled()
+    const log = formatLog(el)
+
+    userCaret(el, 3)
+    await selectionSettled()
+    t.deepEqual(log, [], 'none from plain text to plain text')
+
+    userCaret(el, 10)
+    await selectionSettled()
+    t.deepEqual(log, ['[bold] plain **bold** @10'], 'one in the bold')
+
+    userCaret(el, 11)
+    await selectionSettled()
+    t.equal(log.length, 1, 'none inside the same run')
+
+    userCaret(el, 2)
+    await selectionSettled()
+    t.deepEqual(log.slice(1), ['[] plain **bold** @2'], 'one out of it')
+    el.remove()
+})
+
+test('formatchange bubbles, and has no detail', async t => {
+    const el = await scriptEditHost('plain **bold**', 0, 0)
+    await selectionSettled()
+    const seen:Event[] = []
+    const listener = (e:Event) => {
+        seen.push(e)
+        t.equal(e.target, el, 'the host is the target')
+    }
+    document.body.addEventListener('markdown-area:formatchange', listener)
+    userCaret(el, 10)
+    await selectionSettled()
+    document.body.removeEventListener('markdown-area:formatchange', listener)
+
+    t.equal(seen.length, 1, 'an ancestor hears it')
+    t.equal(seen[0]?.cancelable, false, 'it cannot be cancelled')
+    t.ok(seen[0] && !('detail' in seen[0]), 'it carries no detail')
+    el.remove()
+})
+
+test('formatchange fires once for each selection API call that changes ' +
+    'the formats', async t => {
+    const calls:{
+        name:string;
+        value:string;
+        from:number;
+        call:(el:MdArea) => void;
+        logged:string;
+    }[] = [{
+        name:'setSelectionRange',
+        value:'plain **bold**',
+        from:3,
+        call:el => el.setSelectionRange(10, 10),
+        logged:'[bold] plain **bold** @10',
+    }, {
+        name:'selectionStart',
+        value:'plain **bold**',
+        from:3,
+        call:el => { el.selectionStart = 10 },
+        logged:'[bold] plain **bold** @10',
+    }, {
+        name:'selectionEnd',
+        value:'**bold** plain',
+        from:12,
+        call:el => { el.selectionEnd = 4 },
+        logged:'[bold] **bold** plain @4',
+    }, {
+        name:'select',
+        value:'\n- item',
+        from:0,
+        call:el => el.select(),
+        logged:'[unordered-list] \n- item @0',
+    }]
+    for (const { name, value, from, call, logged } of calls) {
+        for (const focused of [true, false]) {
+            const what = `${name}, ${focused ? 'focused' : 'no focus'}`
+            const el = await scriptEditHost(value, from, from)
+            await selectionSettled()
+            const log = formatLog(el)
+            const run = async () => {
+                call(el)
+                t.deepEqual(log, [logged], what)
+                await selectionSettled()
+                call(el)
+                await selectionSettled()
+                t.equal(log.length, 1, `${what}: once`)
+            }
+            await (focused ? run() : withoutFocus(run))
+            el.remove()
+        }
+    }
+})
+
+test('formatchange follows the input of the edit that changes the formats',
+    async t => {
+        const el = await scriptEditHost('**a*', 4, 4)
+        await selectionSettled()
+        el.setSelectionRange(3, 3)
+        await selectionSettled()
+        const log = formatLog(el)
+
+        userEdit('insertText', false, '*')
+        t.deepEqual(log, ['input', '[bold] **a** @4'], 'the closing star')
+        await selectionSettled()
+        t.equal(log.length, 2, 'once')
+
+        userEdit('insertText', false, 'b')
+        await selectionSettled()
+        t.deepEqual(log.slice(2), ['input', '[italic] **a*b* @5'],
+            'a character that makes another run')
+
+        userEdit('insertText', false, 'c')
+        await selectionSettled()
+        t.deepEqual(log.slice(4), ['input'], 'one that changes no format')
+        el.remove()
+    })
+
+test('formatchange follows the input of a script edit', async t => {
+    const el = await scriptEditHost('one', 0, 0)
+    await selectionSettled()
+    const log = formatLog(el)
+    document.execCommand('insertText', false, '- x\n- ')
+    t.deepEqual(log, ['input', '[unordered-list] - x\n- one @6'],
+        'a multi-line insert is one change')
+    await selectionSettled()
+    document.execCommand('insertText', false, 'y')
+    await selectionSettled()
+    t.deepEqual(log.slice(2), ['input'], 'an insert that changes no format')
+    el.remove()
+})
+
+test('formatchange follows the input of a format command', async t => {
+    const ways:[string, (el:MdArea) => void][] = [
+        ['format()', el => { el.format('bold') }],
+        ['shortcut', el => { el.dispatchEvent(formatKey('b')) }],
+    ]
+    for (const [name, bold] of ways) {
+        const el = await scriptEditHost('one two', 0, 3)
+        await selectionSettled()
+        const log = formatLog(el)
+        bold(el)
+        t.deepEqual(log, ['input', '[bold] **one** two @2'], `${name} adds`)
+        await selectionSettled()
+        t.equal(log.length, 2, `${name}: once`)
+        bold(el)
+        t.deepEqual(log.slice(2), ['input', '[] one two @0'],
+            `${name} removes`)
+        await selectionSettled()
+        t.equal(log.length, 4, `${name}: once more`)
+        el.remove()
+    }
+})
+
+test('formatchange follows the input of format() without focus',
+    async t => {
+        const el = await scriptEditHost('one two', 0, 3)
+        await selectionSettled()
+        await withoutFocus(async () => {
+            const log = formatLog(el)
+            el.format('bold')
+            await selectionSettled()
+            t.deepEqual(log, ['input', '[bold] **one** two @2'])
+        })
+        el.remove()
+    })
+
+test('formatchange follows the input of undo and redo', async t => {
+    const el = await scriptEditHost('one', 0, 3)
+    el.format('bold')
+    document.execCommand('insertText', false, 'two')
+    await selectionSettled()
+    const log = formatLog(el)
+
+    el.dispatchEvent(undoKey())
+    await selectionSettled()
+    t.deepEqual(log, ['input'], 'an undo that changes no format')
+    el.dispatchEvent(undoKey())
+    t.deepEqual(log.slice(1), ['input', '[] one @0'], 'undo')
+    await selectionSettled()
+    el.dispatchEvent(redoKeyY())
+    t.deepEqual(log.slice(3), ['input', '[bold] **one** @2'], 'redo')
+    await selectionSettled()
+    t.equal(log.length, 5, 'one event for each')
+    el.remove()
+})
+
+test('formatchange follows the input of an Enter that ends a list',
+    async t => {
+        const el = await scriptEditHost('- a\n- ', 6, 6)
+        await selectionSettled()
+        const log = formatLog(el)
+        el.dispatchEvent(enterKey())
+        await selectionSettled()
+        t.equal(log[0], 'input', 'the input is first')
+        t.equal(log.length, 2, 'then one event')
+        t.ok(log[1].startsWith('[] '), 'no list there')
+        el.remove()
+    })
+
+test('formatchange waits for the input when a page listener moves the ' +
+    'caret during an edit', async t => {
+    for (const capture of [true, false]) {
+        const parent = document.createElement('div')
+        document.body.appendChild(parent)
+        const el = await scriptEditHost('**bold** ', 9, 9)
+        parent.appendChild(el)
+        el.focus()
+        el.setSelectionRange(9, 9)
+        await selectionSettled()
+
+        const log:string[] = []
+        // In the capture phase it runs before the element has recorded
+        // the edit, otherwise during the element's own `input`.
+        parent.addEventListener('input', () => {
+            el.setSelectionRange(4, 4)
+        }, { capture })
+        parent.addEventListener('input', () => log.push('input'))
+        parent.addEventListener('markdown-area:formatchange', () => {
+            log.push(el.activeFormats().join())
+        })
+        userEdit('insertText', false, 'x')
+        await selectionSettled()
+        t.deepEqual(log, ['input', 'bold'],
+            capture ? 'in the capture phase' : 'in the bubble phase')
+        parent.remove()
+    }
+})
+
+test('formatchange fires for a script write, with no input', async t => {
+    const writes:[string, (el:MdArea) => void, string][] = [
+        ['value', el => { el.value = '- one' }, '- one'],
+        ['setRangeText', el => el.setRangeText('- ', 0, 0), '- one'],
+    ]
+    for (const [name, write, after] of writes) {
+        for (const focused of [true, false]) {
+            const what = `${name}, ${focused ? 'focused' : 'no focus'}`
+            const el = await scriptEditHost('one', 1, 1)
+            await selectionSettled()
+            const log = formatLog(el)
+            const run = async () => {
+                write(el)
+                t.equal(log.length, 1, what)
+                t.ok(log[0]?.startsWith(`[unordered-list] ${after} @`),
+                    `${what}: the new state`)
+                await selectionSettled()
+                // Still an item
+                if (name === 'value') el.value = '- two'
+                else el.setRangeText('x', 3, 3)
+                await selectionSettled()
+                t.equal(log.length, 1, `${what}: no change, no event`)
+            }
+            await (focused ? run() : withoutFocus(run))
+            el.remove()
+        }
+    }
+})
+
+test('formatchange fires for a form reset', async t => {
+    const form = document.createElement('form')
+    form.innerHTML = '<markdown-area id="format-reset">- a</markdown-area>'
+    document.body.appendChild(form)
+    const el = await waitFor('#format-reset') as MdArea
+    el.value = 'plain'
+    const log = formatLog(el)
+    form.reset()
+    t.equal(log.length, 1, 'the default is a list')
+    t.ok(log[0]?.startsWith('[unordered-list] - a @'), 'the new state')
+    form.reset()
+    await selectionSettled()
+    t.equal(log.length, 1, 'none for a reset that changes no format')
+    form.remove()
+})
+
+test('formatchange fires for a page write to the children', async t => {
+    const el = await scriptEditHost('one', 0, 0)
+    await selectionSettled()
+    const log = formatLog(el)
+    el.textContent = '- one'
+    await twoFrames()
+    t.equal(log.length, 1, 'one event')
+    t.ok(log[0]?.startsWith('[unordered-list] - one @'), 'the new state')
+
+    // Adopted by a getter, which itself fires nothing.
+    el.textContent = 'one'
+    t.deepEqual(el.activeFormats(), [], 'the new formats')
+    t.equal(log.length, 1, 'reading them fires no event')
+    await twoFrames()
+    t.equal(log.length, 2, 'the event comes in a later task')
+    el.remove()
+})
+
+test('formatchange fires when the kept selection changes on blur or focus',
+    async t => {
+        const el = await scriptEditHost('plain **bold**', 0, 0)
+        await selectionSettled()
+        const log = formatLog(el)
+        // The blur comes before the queued `selectionchange`.
+        userCaret(el, 10)
+        await withoutFocus(async () => {
+            await selectionSettled()
+            t.deepEqual(log, ['[bold] plain **bold** @10'], 'on blur')
+            // A caret placed in the host, which then takes focus.
+            userCaret(el, 2)
+            await selectionSettled()
+            el.focus()
+            await selectionSettled()
+            t.deepEqual(log.slice(1), ['[] plain **bold** @2'], 'on focus')
+        })
+        el.remove()
+    })
+
+test('formatchange fires for the edits of a composition', async t => {
+    const el = await scriptEditHost('one', 0, 0)
+    await selectionSettled()
+    const log = formatLog(el)
+    compose(el, 'start')
+    userEdit('insertText', false, '- ')
+    compose(el, 'end')
+    await twoFrames()
+    t.deepEqual(log, ['input', '[unordered-list] - one @2'],
+        'after the input')
+    el.remove()
+})
+
+test('formatchange does not fire at setup', async t => {
+    let events = 0
+    const count = () => { events++ }
+    document.body.addEventListener('markdown-area:formatchange', count)
+    document.body.insertAdjacentHTML(
+        'beforeend',
+        '<markdown-area id="format-setup">- one</markdown-area>'
+    )
+    const el = await waitFor('#format-setup') as MdArea
+    await twoFrames()
+    t.deepEqual(el.activeFormats(), ['unordered-list'],
+        'the caret is in a list')
+    t.equal(events, 0, 'no event')
+
+    el.setSelectionRange(3, 3)
+    el.value = '- one\n\nplain'
+    t.equal(events, 1, 'the value moved the caret out of the list')
+    // An event on a removed host does not reach the body.
+    let whileRemoved = 0
+    el.addEventListener('markdown-area:formatchange', () => {
+        if (!el.isConnected) whileRemoved++
+    })
+    el.remove()
+    await selectionSettled()
+    el.value = '- two'
+    el.setSelectionRange(1, 1)
+    await selectionSettled()
+    t.equal(whileRemoved, 0, 'none while removed')
+
+    document.body.appendChild(el)
+    await twoFrames()
+    t.equal(events, 1, 'none at the new setup')
+    const formats = el.activeFormats()
+    el.value = formats.length ? 'plain' : '- item'
+    t.equal(events, 2, 'the next change is compared with the new setup')
+    el.remove()
+    document.body.removeEventListener('markdown-area:formatchange', count)
+})
 
 // -- format(): the line commands --
 
@@ -11753,7 +13192,7 @@ test('a list command replaces another list marker', async t => {
     }
 })
 
-test('format() marks blank lines only as a quote', async t => {
+test('format() marks a blank line between two only as a quote', async t => {
     const cases:[FormatCommand, string][] = [
         ['heading', '### a\n\n### b'],
         ['quote', '> a\n>\n> b'],
@@ -11764,24 +13203,92 @@ test('format() marks blank lines only as a quote', async t => {
     for (const [command, marked] of cases) {
         const el = await scriptEditHost('a\n\nb', 0, 4)
         el.format(command)
-        t.equal(el.value, marked, `${command} on a blank line between two`)
+        t.equal(el.value, marked, command)
         el.remove()
+    }
+})
 
-        const blank = await scriptEditHost('a\n\nb', 2, 2)
+test('format() on only blank lines selected marks a quote', async t => {
+    const commands:FormatCommand[] = [
+        'heading', 'quote', 'unordered-list', 'ordered-list', 'task-list',
+    ]
+    for (const command of commands) {
+        const el = await scriptEditHost('a\n\n\nb', 2, 3)
         const button = document.createElement('button')
         document.body.appendChild(button)
         button.focus()
         let inputs = 0
-        blank.addEventListener('input', () => inputs++)
+        el.addEventListener('input', () => inputs++)
         const quotes = command === 'quote'
-        t.equal(blank.format(command), quotes,
-            `${command} on a blank line alone`)
-        t.equal(blank.value, quotes ? 'a\n>\nb' : 'a\n\nb', 'the value')
+        t.equal(el.format(command), quotes, `${command} reports it`)
+        t.equal(el.value, quotes ? 'a\n>\n\nb' : 'a\n\n\nb', 'the value')
         t.equal(inputs, quotes ? 1 : 0, 'input fires only for a change')
-        t.equal(document.activeElement === blank, quotes,
+        t.equal(document.activeElement === el, quotes,
             'focus moves only for a change')
-        blank.remove()
+        el.remove()
         button.remove()
+    }
+})
+
+test('format() marks the empty line of a bare caret', async t => {
+    const cases:[FormatCommand, string][] = [
+        ['heading', '### '],
+        ['quote', '>'],
+        ['unordered-list', '- '],
+        ['ordered-list', '1. '],
+        ['task-list', '- [ ] '],
+    ]
+    for (const [command, marker] of cases) {
+        const el = await scriptEditHost('a\n\nb', 2, 2)
+        const button = document.createElement('button')
+        document.body.appendChild(button)
+        button.focus()
+        let inputs = 0
+        el.addEventListener('input', () => inputs++)
+
+        t.equal(el.format(command), true, `${command} reports a change`)
+        t.equal(el.value, `a\n${marker}\nb`, 'the marker is written')
+        const caret = 2 + marker.length
+        selectionIs(t, el, caret, caret, 'is after the marker')
+        t.equal(inputs, 1, 'one input')
+        t.equal(document.activeElement, el, 'the host has focus')
+        t.deepEqual(el.activeFormats(), [command], 'the command is active')
+
+        el.dispatchEvent(undoKey())
+        t.equal(el.value, 'a\n\nb', 'one undo gives the empty line back')
+        selectionIs(t, el, 2, 2, 'is back')
+        el.remove()
+        button.remove()
+    }
+})
+
+test('text typed after the marker of an empty line follows it', async t => {
+    for (const [value, caret] of [['', 0], ['a\n', 2]] as const) {
+        const el = await scriptEditHost(value, caret, caret)
+        el.format('unordered-list')
+        await selectionSettled()
+        userEdit('insertText', false, 'item')
+        t.equal(el.value, value + '- item', JSON.stringify(value))
+        el.remove()
+    }
+})
+
+test('a marker for an empty line stays within maxlength', async t => {
+    const cases:[FormatCommand, string][] = [
+        ['heading', '### '],
+        ['unordered-list', '- '],
+        ['ordered-list', '1. '],
+        ['task-list', '- [ ] '],
+    ]
+    for (const [command, marker] of cases) {
+        const el = await scriptEditHost('', 0, 0)
+        el.setAttribute('maxlength', String(marker.length - 1))
+        t.equal(el.format(command), false, `${command} over maxlength`)
+        t.equal(el.value, '', 'nothing is written')
+        el.setAttribute('maxlength', String(marker.length))
+        t.equal(el.format(command), true, `${command} within maxlength`)
+        t.equal(el.value, marker, 'the marker is written')
+        el.remove()
     }
 })
 

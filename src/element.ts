@@ -26,9 +26,12 @@ import {
 import { listEnter } from './list-enter.js'
 import {
     formatFor,
+    insertPending,
     type FormatCommand,
     type Formatted,
+    type InlineCommand,
 } from './format.js'
+import { activeFormats } from './active-formats.js'
 import {
     markupAllowed,
     patchHost,
@@ -45,6 +48,15 @@ import { onScriptEdit, routeScriptEdits } from './script-edit.js'
 import { listen, newText, unlisten, viewOf } from './document-members.js'
 
 export { useHighlighter }
+
+/** The `inputType` of an Enter. */
+const LINE_BREAKS = new Set(['insertLineBreak', 'insertParagraph'])
+
+/** The two ends of a selection. */
+interface Offsets {
+    start:number;
+    end:number;
+}
 
 interface EarlyProps {
     value?:string;
@@ -71,6 +83,9 @@ const SYNC_ATTRIBUTES = [
     'name',
 ] as const
 
+/** No pending formats. One array, so that it compares as the same. */
+const NONE_PENDING:InlineCommand[] = []
+
 const SELECT_MODES:readonly string[] = ['select', 'start', 'end', 'preserve']
 
 // The key pressed with Ctrl or Cmd, in lower case.
@@ -93,8 +108,9 @@ function track (...values:unknown[]):unknown[] {
 // so the prototype accessors hold a value until it runs again.
 const HOST_MEMBERS = [
     'selectionStart', 'selectionEnd', 'setRangeText', 'setSelectionRange',
-    'select', 'format', 'value', 'defaultValue', 'name', 'form', 'labels',
-    'validity', 'checkValidity', 'reportValidity', 'setCustomValidity',
+    'select', 'format', 'activeFormats', 'value', 'defaultValue', 'name',
+    'form', 'labels', 'validity', 'checkValidity', 'reportValidity',
+    'setCustomValidity',
 ] as const
 
 interface SetupContext {
@@ -213,6 +229,10 @@ export const MarkdownArea = define('markdown-area')
         let isDisabled = host.matches(':disabled')
         // Declared before the first `updateEditable()`, which reads it.
         let composing = false
+        // The formats that the next inserted text gets, at the bare caret
+        // in `selection`. Any other edit and any change of the selection
+        // drops them; a blur does not, as `selection` is kept then.
+        let pending = NONE_PENDING
 
         const isReadonly = () =>
             host.hasAttribute('readonly')
@@ -424,9 +444,43 @@ export const MarkdownArea = define('markdown-area')
             return { start, end }
         }
 
+        /** Whether these are the stored offsets. */
+        function isStored ({ start, end }:Offsets):boolean {
+            return start === selection.start && end === selection.end
+        }
+
+        // Every write of `selection` comes here. The event that causes it
+        // can report the same offsets again (a blur, a focus, the
+        // `selectionchange` of the element's own caret), which is no
+        // change and keeps the pending formats. So does a caret that an
+        // IME moves, as its text takes them up at the end.
+        function storeSelection (state:CaretState):void {
+            if (!composing && !isStored(state)) dropPending()
+            selection = { ...state }
+        }
+
+        /** `storeSelection` for a selection that the page asks for. */
+        function moveSelection (state:CaretState):void {
+            if (!isStored(state)) dropPending()
+            storeSelection(state)
+        }
+
+        function dropPending ():void {
+            pending = NONE_PENDING
+        }
+
+        /**
+         * The pending formats at these offsets: none where the selection
+         * has moved and `selectionchange` is still to come. The caret of
+         * a composition moves without ending them.
+         */
+        function pendingAt (at:Offsets):InlineCommand[] {
+            return composing || isStored(at) ? pending : NONE_PENDING
+        }
+
         function rememberSelection ():void {
             if (!hasFocus()) return
-            selection = saveCaret(host) ?? selection
+            storeSelection(saveCaret(host) ?? selection)
         }
 
         /**
@@ -434,8 +488,74 @@ export const MarkdownArea = define('markdown-area')
          * the document selection: writing it would take focus.
          */
         function setSelection (state:CaretState):void {
-            selection = { ...state }
+            moveSelection(state)
             if (hasFocus()) restoreCaret(host, state)
+        }
+
+        function followSelection ():void {
+            if (!hasFocus()) return
+            rememberSelection()
+            formatsMayDiffer()
+        }
+
+        // One keystroke asks several times: after `input`, on
+        // `selectionchange` and at the re-style.
+        let lastAnswer:{
+            value:string;
+            start:number;
+            end:number;
+            held:InlineCommand[];
+            formats:FormatCommand[];
+        }|null = null
+
+        function currentFormats ():FormatCommand[] {
+            const { start, end } = getSelection()
+            const value = host.textContent ?? ''
+            const held = pendingAt({ start, end })
+            if (
+                lastAnswer?.value !== value ||
+                lastAnswer.start !== start ||
+                lastAnswer.end !== end ||
+                lastAnswer.held !== held
+            ) {
+                const cached = rendered?.fences ?? null
+                const formats = activeFormats(
+                    value, start, end, cached, held)
+                lastAnswer = { value, start, end, held, formats }
+            }
+            return [...lastAnswer.formats]
+        }
+
+        // The active formats at the last event, or at setup. They are
+        // always in one order, so the text of two lists compares them.
+        let reported = currentFormats().join()
+
+        /**
+         * Fire `markdown-area:formatchange` if the active formats differ
+         * from the ones at the last event. `emitInput()` calls it after
+         * an edit's `input`; any other change of the text or the
+         * selection calls `formatsMayDiffer()`.
+         */
+        function reportFormats ():void {
+            // A removed host's members still reach here.
+            if (signal.aborted) return
+            const formats = currentFormats().join()
+            if (formats === reported) return
+            // Before the event: a listener can edit the host.
+            reported = formats
+            host.dispatchEvent(new Event(
+                'markdown-area:formatchange',
+                { bubbles:true }
+            ))
+        }
+
+        /**
+         * `reportFormats()`, except for a listener's change while an edit
+         * still has an `input` event to come or in progress. The edit
+         * then reports it.
+         */
+        function formatsMayDiffer ():void {
+            if (!dispatching && !inInputEvent()) reportFormats()
         }
 
         // Aborted on teardown: a host inserted again runs setup again,
@@ -445,9 +565,9 @@ export const MarkdownArea = define('markdown-area')
         onRelease(() => listeners.abort())
 
         let doc = host.ownerDocument
-        listen(doc, 'selectionchange', rememberSelection)
+        listen(doc, 'selectionchange', followSelection)
         onRelease(() => {
-            unlisten(doc, 'selectionchange', rememberSelection)
+            unlisten(doc, 'selectionchange', followSelection)
         })
         onRelease(() => {
             composing = false
@@ -462,10 +582,17 @@ export const MarkdownArea = define('markdown-area')
         // window's `execCommand`.
         function followDocument ():void {
             if (host.ownerDocument === doc) return
-            unlisten(doc, 'selectionchange', rememberSelection)
+            unlisten(doc, 'selectionchange', followSelection)
             doc = host.ownerDocument
-            listen(doc, 'selectionchange', rememberSelection)
+            listen(doc, 'selectionchange', followSelection)
             routeScriptEdits(doc)
+        }
+
+        function moveHistory (direction:'undo'|'redo'):void {
+            const entry = history[direction]()
+            dropPending()
+            if (entry) applyHistoryEntry(entry)
+            else formatsMayDiffer()
         }
 
         function applyHistoryEntry (entry:{
@@ -506,6 +633,8 @@ export const MarkdownArea = define('markdown-area')
             userEdited()
             host.dispatchEvent(new Event('input', { bubbles:true }))
             dispatching = outer
+            // One for the outermost: its later listeners come first.
+            if (!outer) reportFormats()
         }
 
         function scheduleRestyle ():void {
@@ -520,6 +649,7 @@ export const MarkdownArea = define('markdown-area')
                 adoptForeignWrite()
                 const val = host.textContent ?? ''
                 applyPreview(val)
+                formatsMayDiffer()
             })
         }
 
@@ -536,6 +666,7 @@ export const MarkdownArea = define('markdown-area')
                 if (listeners.signal.aborted) return
                 adoptForeignWrite()
                 scheduleRestyle()
+                formatsMayDiffer()
             }
             port2.postMessage(null)
         }
@@ -552,6 +683,7 @@ export const MarkdownArea = define('markdown-area')
             const text = host.textContent ?? ''
             if (text === committed) return
 
+            dropPending()
             const value = normalizeNewlines(text)
             const caret = saveCaret(host) ??
                 { start:value.length, end:value.length }
@@ -576,6 +708,9 @@ export const MarkdownArea = define('markdown-area')
                 selEnd:caret.end,
             }, 'other', selection)
             rememberSelection()
+            // The caller can be a getter, or a step before an edit's
+            // `input`, so the formats are compared in a task.
+            scheduleAdoption()
         }
 
         // For the members that read or edit the text: a page can write
@@ -583,9 +718,13 @@ export const MarkdownArea = define('markdown-area')
         // also call one during a native `input` event, before the element
         // has recorded the edit; the text is the user's then.
         function adoptBeforeUse ():void {
+            if (!inInputEvent()) adoptForeignWrite()
+        }
+
+        /** Whether a listener for the host's `input` event is running. */
+        function inInputEvent ():boolean {
             const event = viewOf(host.ownerDocument)?.event
-            if (event?.type === 'input' && event.target === host) return
-            adoptForeignWrite()
+            return event?.type === 'input' && event.target === host
         }
 
         function syncFormValue () {
@@ -685,6 +824,7 @@ export const MarkdownArea = define('markdown-area')
                 const curEnd = getSelection().end
                 const e = Math.max(s, clamp(curEnd, len))
                 setSelection({ start:s, end:e })
+                formatsMayDiffer()
             },
             configurable:true,
             enumerable:true,
@@ -701,6 +841,7 @@ export const MarkdownArea = define('markdown-area')
                 const curStart = getSelection().start
                 const s = Math.min(clamp(curStart, len), e)
                 setSelection({ start:s, end:e })
+                formatsMayDiffer()
             },
             configurable:true,
             enumerable:true,
@@ -772,6 +913,7 @@ export const MarkdownArea = define('markdown-area')
                 const after = val.slice(e)
                 const newVal = before + replacement + after
 
+                dropPending()
                 lastHostText = newVal
                 applyPreview(newVal)
                 scriptWrote(newVal)
@@ -811,6 +953,7 @@ export const MarkdownArea = define('markdown-area')
                     start:Math.min(ns, newVal.length),
                     end:Math.min(ne, newVal.length),
                 })
+                formatsMayDiffer()
             },
             configurable:true,
             writable:true,
@@ -826,6 +969,7 @@ export const MarkdownArea = define('markdown-area')
                     start:Math.min(s, e),
                     end:Math.max(s, e),
                 })
+                formatsMayDiffer()
             },
             configurable:true,
             writable:true,
@@ -836,8 +980,9 @@ export const MarkdownArea = define('markdown-area')
                 adoptBeforeUse()
                 const len = (host.textContent ?? '').length
                 // As on a textarea, this one takes focus.
-                selection = { start:0, end:len }
+                moveSelection({ start:0, end:len })
                 restoreCaret(host, selection)
+                formatsMayDiffer()
             },
             configurable:true,
             writable:true,
@@ -849,10 +994,11 @@ export const MarkdownArea = define('markdown-area')
             },
             set (v:string) {
                 const normalized = normalizeNewlines(toValueString('value', v))
+                dropPending()
                 // A textarea moves its caret to the end of a new value.
                 if (!hasFocus() && normalized !== host.textContent) {
                     const end = normalized.length
-                    selection = { start:end, end }
+                    storeSelection({ start:end, end })
                 }
                 lastHostText = normalized
                 applyPreview(normalized)
@@ -864,6 +1010,7 @@ export const MarkdownArea = define('markdown-area')
                     selStart:0,
                     selEnd:0,
                 })
+                formatsMayDiffer()
             },
             configurable:true,
             enumerable:true,
@@ -945,6 +1092,8 @@ export const MarkdownArea = define('markdown-area')
         })
 
         host.addEventListener('compositionstart', () => {
+            // A caret moved just before ends the pending formats.
+            rememberSelection()
             composing = true
             compositionPrior = saveCaret(host) ?? undefined
         }, { signal })
@@ -958,53 +1107,61 @@ export const MarkdownArea = define('markdown-area')
             edits.quietly(() => keepLineEnd(host))
             commitComposition()
             scheduleRestyle()
+            formatsMayDiffer()
         }
 
         // A composition is one undo step, so its updates reach the history
         // only here. As a textarea does, it may run past maxlength and is
-        // cut now. `lastHostText` is still the text it started on.
+        // cut now. `lastHostText` is still the text it started on. The
+        // pending formats wait until now too, as their markers cannot be
+        // written under the IME.
         function commitComposition ():void {
             const text = host.textContent ?? ''
             const max = getMaxlength()
             const caret = saveCaret(host)
-            const limited = max >= 0 && text.length > max &&
-                text !== lastHostText ?
+            const prior = compositionPrior
+            const isSame = text === lastHostText
+            const taken = isSame ? null : takePending(text, pending, prior)
+            const limited = !taken && max >= 0 && text.length > max &&
+                !isSame ?
                 // With the caret gone elsewhere, an offset past the end
                 // makes `limitEdit` compare the texts alone.
                 limitEdit(lastHostText, text, max,
-                    caret?.end ?? text.length + 1, compositionPrior) :
+                    caret?.end ?? text.length + 1, prior) :
                 null
-            const value = limited?.value ?? text
-            const cut = value !== text
+            const value = taken?.value ?? limited?.value ?? text
+            const changed = value !== text
+            const at = taken?.selEnd ?? (changed ? limited!.caret : null)
+            const newCaret = at === null ? null : { start:at, end:at }
             lastHostText = value
 
-            if (cut) {
-                applyPreview(value)
-                // A selection that left the host stays where it went.
-                if (caret) {
-                    keepCaret(host, {
-                        start:limited!.caret,
-                        end:limited!.caret,
-                    })
-                }
+            if (changed) applyPreview(value)
+            // A selection that left the host stays where it went.
+            if (caret && newCaret) keepCaret(host, newCaret)
+            if (changed) {
                 syncFormValue()
                 updateValidity()
             }
             if (compositionEdited) {
                 compositionEdited = false
                 const end = { start:value.length, end:value.length }
-                const sel = cut ?
-                    { start:limited!.caret, end:limited!.caret } :
-                    caret ?? end
+                const sel = newCaret ?? caret ?? end
                 history.push({
                     value,
                     selStart:sel.start,
                     selEnd:sel.end,
-                }, 'other', compositionPrior)
+                }, 'other', prior)
             }
             rememberSelection()
-            if (!cut) return
-            emitInput()
+            if (taken) {
+                // After a blur the stored caret is the only one.
+                storeSelection(newCaret!)
+                pending = taken.pending
+            } else if (prior && !isStored(prior)) {
+                dropPending()
+            }
+            compositionPrior = undefined
+            if (changed) emitInput()
         }
 
         function getMaxlength ():number {
@@ -1026,12 +1183,20 @@ export const MarkdownArea = define('markdown-area')
             port2.postMessage(null)
         }
 
+        // The formats that were pending before a drop. The browser puts the
+        // caret where the text goes before it fires `beforeinput`, which
+        // is no move by the user. If the page cancels the drop, it is one.
+        let pendingForDrop = NONE_PENDING
+
         host.addEventListener('beforeinput', (e) => {
+            const itype = (e as InputEvent).inputType
             // Exact where it fires: the selection may have moved since
             // the last `selectionchange`.
             adoptForeignWrite()
+            pendingForDrop = itype === 'insertFromDrop' ?
+                pending :
+                NONE_PENDING
             rememberSelection()
-            const itype = (e as InputEvent).inputType
             if (itype !== 'historyUndo' && itype !== 'historyRedo') return
             e.preventDefault()
             // A page can dispatch these on a locked host.
@@ -1040,10 +1205,7 @@ export const MarkdownArea = define('markdown-area')
             if (composing || historyRan.has(itype)) return
             if (!historyRan.size) endHistoryTask()
             historyRan.add(itype)
-            const entry = itype === 'historyUndo' ?
-                history.undo() :
-                history.redo()
-            if (entry) applyHistoryEntry(entry)
+            moveHistory(itype === 'historyUndo' ? 'undo' : 'redo')
         }, { signal })
 
         // True while `document.execCommand` runs on this host; its
@@ -1065,12 +1227,36 @@ export const MarkdownArea = define('markdown-area')
                 return
             }
             const itype = (e as InputEvent).inputType
+            if (composing && LINE_BREAKS.has(itype)) dropDoubledBreak()
             commitInput(
                 itype === 'insertText' ? 'typing' : 'other',
                 selection,
                 itype?.startsWith('delete') ? shownText : undefined,
+                itype === 'insertFromDrop' ? pendingForDrop : undefined,
             )
         }, { capture:true, signal })
+
+        // The line end cannot be put back while the IME edits the last line,
+        // and without it Chromium makes a break there two newlines
+        // (ADR-026). Only the second one is taken out, so that the nodes
+        // of the composition stay.
+        function dropDoubledBreak ():void {
+            const { start, end } = selection
+            const meant = shownText.slice(0, start) + '\n' +
+                shownText.slice(end)
+            if (end !== shownText.length ||
+                host.textContent !== meant + '\n') return
+            let last:Node|null = host
+            while (last && !isText(last)) last = last.lastChild
+            if (!last?.data.endsWith('\n')) return
+
+            const doubled = last
+            edits.quietly(() => {
+                doubled.data = doubled.data.slice(0, -1)
+                keepLineEnd(host)
+            })
+            restoreCaret(host, { start:meant.length, end:meant.length })
+        }
 
         // A page edits the value as it would a textarea's: select a
         // range, then `execCommand('insertText')` or `('delete')`. The
@@ -1116,7 +1302,20 @@ export const MarkdownArea = define('markdown-area')
             // A collapsed delete removes a character the browser picks.
             if (command === 'insertText' || from !== to) {
                 const rest = before.slice(0, from) + before.slice(to)
-                const at = insertionPoint(rest, from, inserted)
+                // Chromium's textarea: a text that starts with a CRLF is
+                // refused where there is no room for it, and then its
+                // selection stays. Any other text deletes the selection.
+                const max = getMaxlength()
+                if (!composing && max >= 0 && rest.length >= max &&
+                    sel.start !== sel.end &&
+                    String(text ?? '').startsWith('\r\n')) {
+                    applyPreview(before)
+                    restoreCaret(host, sel)
+                    rememberSelection()
+                    return
+                }
+                const at = insertionPoint(
+                    rest, from, inserted, before.slice(from, to))
                 const value = rest.slice(0, at) + inserted + rest.slice(at)
                 // Chromium's textarea: an insert of no text that deletes
                 // up to the end of the value leaves the caret before a
@@ -1147,20 +1346,44 @@ export const MarkdownArea = define('markdown-area')
          * the selection before the edit, when known. A delete passes the
          * text it started on as `deletedFrom`: if that is still the text,
          * the browser only removed the line end, and nothing is recorded.
+         * `held` are the pending formats, where not those at `prior`.
          */
         function commitInput (
             kind:'typing'|'other',
             prior?:{ start:number; end:number },
             deletedFrom?:string,
+            held = prior ? pendingAt(prior) : NONE_PENDING,
         ):void {
             // Typing on the last line removes the line end. Put it back
             // now, before the next key, or an Enter there adds two
             // newlines (ADR-026).
             if (!composing) edits.quietly(() => keepLineEnd(host))
-            const newText = host.textContent ?? ''
+            let newText = host.textContent ?? ''
             if (newText === deletedFrom) {
                 scheduleRestyle()
                 return
+            }
+            const placed = composing || !prior ?
+                null :
+                placeInPair(lastHostText, newText, prior, getMaxlength())
+            if (placed) {
+                newText = placed.value
+                applyPreview(newText)
+                restoreCaret(host, { start:placed.caret, end:placed.caret })
+            }
+            // A composition takes them up when it ends.
+            const taken = composing ? null : takePending(newText, held, prior)
+            if (taken) {
+                if (taken.value !== newText) {
+                    newText = taken.value
+                    kind = 'other'
+                    applyPreview(newText)
+                }
+                // The browser selects text that is dropped.
+                restoreCaret(host, {
+                    start:taken.selStart,
+                    end:taken.selEnd,
+                })
             }
             shownText = newText
             const max = getMaxlength()
@@ -1182,7 +1405,9 @@ export const MarkdownArea = define('markdown-area')
                 syncFormValue()
                 updateValidity()
 
-                if (trimmed !== prevText) {
+                // Text over a selection is an edit even if it is the same.
+                const isOver = !!prior && prior.start !== prior.end
+                if (trimmed !== prevText || isOver) {
                     const sel = getSelection()
                     history.push({
                         value:trimmed,
@@ -1190,6 +1415,9 @@ export const MarkdownArea = define('markdown-area')
                         selEnd:sel.end,
                     }, kind, prior)
                     emitInput()
+                } else if (!dispatching) {
+                    // No `input` comes, but a pending format can be gone.
+                    reportFormats()
                 }
                 rememberSelection()
                 return
@@ -1214,9 +1442,39 @@ export const MarkdownArea = define('markdown-area')
                 }, kind, prior)
             }
             rememberSelection()
+            if (taken) pending = taken.pending
 
             emitInput()
             scheduleRestyle()
+        }
+
+        /**
+         * End the pending formats, as an edit does, and give the value
+         * with the markers of `held` around the text that the edit
+         * inserted. For text of only whitespace the value is `text`, with
+         * the formats that are still pending. Null where the edit takes
+         * nothing up: nothing was pending, it is not a plain insert at the
+         * caret, it holds a line break (Enter), or the text or its markers
+         * do not fit.
+         */
+        function takePending (
+            text:string,
+            held:InlineCommand[],
+            prior?:Offsets,
+        ):ReturnType<typeof insertPending>|null {
+            dropPending()
+            if (!prior || !held.length) return null
+
+            const at = characterEnd(lastHostText, prior.start)
+            const end = at + text.length - lastHostText.length
+            const inserted = text.slice(at, end)
+            const isInsert = end > at && text ===
+                lastHostText.slice(0, at) + inserted + lastHostText.slice(at)
+            if (!isInsert || inserted.includes('\n')) return null
+
+            const result = insertPending(lastHostText, at, inserted, held)
+            const max = getMaxlength()
+            return max >= 0 && result.value.length > max ? null : result
         }
 
         function applyListEdit (
@@ -1227,6 +1485,7 @@ export const MarkdownArea = define('markdown-area')
             const prior = priorSel ?? {
                 start:newPos, end:newPos,
             }
+            dropPending()
             lastHostText = newValue
             applyPreview(newValue)
             restoreCaret(host, {
@@ -1246,14 +1505,25 @@ export const MarkdownArea = define('markdown-area')
 
         /**
          * Commit a format as a user edit; false if it changes nothing or
-         * does not fit.
+         * does not fit. One that only moves the selection, or sets or
+         * drops a pending format, is no edit.
          */
         function executeFormat (
             result:Formatted,
             prior:{ start:number; end:number },
         ):boolean {
             const text = host.textContent ?? ''
-            if (result.value === text) return false
+            const { selStart, selEnd } = result
+            if (result.value === text) {
+                const moves = selStart !== prior.start ||
+                    selEnd !== prior.end
+                if (!moves && !result.pending) return false
+                if (!hasFocus()) host.focus()
+                setSelection({ start:selStart, end:selEnd })
+                pending = result.pending ?? NONE_PENDING
+                formatsMayDiffer()
+                return true
+            }
             const max = getMaxlength()
             // An unwrap only shrinks, so it applies over the limit too.
             const length = text.length
@@ -1264,17 +1534,15 @@ export const MarkdownArea = define('markdown-area')
             // Before the write: the `focus` listener takes the text it
             // finds as the one that `change` compares with.
             if (!hasFocus()) host.focus()
+            dropPending()
             lastHostText = result.value
             applyPreview(result.value)
-            setSelection({ start:result.selStart, end:result.selEnd })
+            setSelection({ start:selStart, end:selEnd })
             syncFormValue()
             updateValidity()
 
-            history.push({
-                value:result.value,
-                selStart:result.selStart,
-                selEnd:result.selEnd,
-            }, 'other', prior)
+            history.push(
+                { value:result.value, selStart, selEnd }, 'other', prior)
 
             emitInput()
             return true
@@ -1296,11 +1564,21 @@ export const MarkdownArea = define('markdown-area')
             adoptBeforeUse()
             const sel = getSelection()
             const value = host.textContent ?? ''
-            return executeFormat(format(value, sel.start, sel.end), sel)
+            const result = format(value, sel.start, sel.end, pendingAt(sel))
+            return executeFormat(result, sel)
         }
 
         Object.defineProperty(host, 'format', {
             value:runFormat,
+            configurable:true,
+            writable:true,
+        })
+
+        Object.defineProperty(host, 'activeFormats', {
+            value:():FormatCommand[] => {
+                adoptBeforeUse()
+                return currentFormats()
+            },
             configurable:true,
             writable:true,
         })
@@ -1349,6 +1627,9 @@ export const MarkdownArea = define('markdown-area')
                         value.slice(sel.end)
                     if (plain.length <= max) {
                         applyListEdit(plain, sel.start + 1, sel)
+                    } else {
+                        dropPending()
+                        formatsMayDiffer()
                     }
                     return
                 }
@@ -1367,8 +1648,7 @@ export const MarkdownArea = define('markdown-area')
                 !isReadonly()
             ) {
                 e.preventDefault()
-                const entry = history.undo()
-                if (entry) applyHistoryEntry(entry)
+                moveHistory('undo')
                 return
             }
 
@@ -1380,8 +1660,7 @@ export const MarkdownArea = define('markdown-area')
                 !isReadonly()
             ) {
                 e.preventDefault()
-                const entry = history.redo()
-                if (entry) applyHistoryEntry(entry)
+                moveHistory('redo')
                 return
             }
 
@@ -1419,12 +1698,14 @@ export const MarkdownArea = define('markdown-area')
             // Chromium's `focus()` puts the caret at the start first.
             const live = saveCaret(host)
             if (!live || live.end === 0) restoreCaret(host, ownSelection())
+            // No `selectionchange` follows for a selection it had already.
+            formatsMayDiffer()
         }, { signal })
 
         host.addEventListener('blur', () => {
             // The document selection is still in the host here; a
             // `selectionchange` queued before the blur comes too late.
-            selection = saveCaret(host) ?? selection
+            storeSelection(saveCaret(host) ?? selection)
             if (composing) endComposition()
             const current = host.textContent ?? ''
             const changed = editBase !== null && current !== editBase
@@ -1435,6 +1716,7 @@ export const MarkdownArea = define('markdown-area')
                     new Event('change', { bubbles:true })
                 )
             }
+            formatsMayDiffer()
         }, { signal })
 
         // Without contenteditable a readonly host is still a textbox,
@@ -1445,7 +1727,8 @@ export const MarkdownArea = define('markdown-area')
 
         function updateEditable () {
             syncReadOnly()
-            if (composing && (isDisabled || isReadonly())) endComposition()
+            const isLocked = isDisabled || isReadonly()
+            if (composing && isLocked) endComposition()
             if (isDisabled) {
                 host.removeAttribute('contenteditable')
                 removeOwnTabindex()
@@ -1458,6 +1741,12 @@ export const MarkdownArea = define('markdown-area')
                     'contenteditable',
                     'plaintext-only'
                 )
+            }
+            // Setup calls this before the formats can be compared, but
+            // nothing is pending then.
+            if (isLocked && pending.length) {
+                dropPending()
+                formatsMayDiffer()
             }
         }
 
@@ -1503,6 +1792,7 @@ export const MarkdownArea = define('markdown-area')
 
         ctx.form({
             reset () {
+                dropPending()
                 lastHostText = _defaultValue
                 applyPreview(_defaultValue)
                 scriptWrote(_defaultValue)
@@ -1515,6 +1805,7 @@ export const MarkdownArea = define('markdown-area')
                     selStart:0,
                     selEnd:0,
                 })
+                formatsMayDiffer()
             },
             disabled (dis:boolean) {
                 isDisabled = dis
@@ -1527,6 +1818,7 @@ export const MarkdownArea = define('markdown-area')
                     // The state is a value this host saved, so a
                     // leading newline is content, not markup.
                     const normalized = normalizeNewlines(state)
+                    dropPending()
                     lastHostText = normalized
                     applyPreview(normalized)
                     scriptWrote(normalized)
@@ -1537,6 +1829,7 @@ export const MarkdownArea = define('markdown-area')
                         selStart:0,
                         selEnd:0,
                     })
+                    formatsMayDiffer()
                 }
             },
         })
@@ -1666,10 +1959,19 @@ export interface MarkdownAreaElement extends HTMLElement {
     ):void;
     /**
      * Apply a formatting command to the selection as a user edit: one
-     * undo step and one `input` event. Returns whether the value
-     * changed.
+     * undo step and one `input` event. A command that only makes a
+     * format pending, drops a pending one, or moves the caret out of a
+     * run is no edit and does neither. Returns whether the value, the
+     * selection or the pending formats changed, and then the host has
+     * focus.
      */
     format(command:FormatCommand):boolean;
+    /**
+     * The commands whose format all of the selection has, or whose format
+     * is pending, in the order of the `FormatCommand` type. A new array
+     * each time.
+     */
+    activeFormats():FormatCommand[];
     checkValidity():boolean;
     reportValidity():boolean;
     setCustomValidity(message:string):void;
@@ -1678,6 +1980,10 @@ export interface MarkdownAreaElement extends HTMLElement {
 declare global {
     interface HTMLElementTagNameMap {
         'markdown-area':MarkdownAreaElement
+    }
+
+    interface HTMLElementEventMap {
+        'markdown-area:formatchange':Event
     }
 }
 
@@ -1812,10 +2118,55 @@ function characterEnd (s:string, i:number):number {
  * Where `text` goes in `rest`, what is left after the selection at `i` is
  * deleted. Deleting can join two halves into a pair around `i`. Chromium
  * then puts text whose first line is empty or holds a space or tab after
- * the pair, and any other text between the halves.
+ * the pair, and any other text between the halves. Where the `deleted`
+ * text had a line break, all text goes between them.
  */
-function insertionPoint (rest:string, i:number, text:string):number {
-    return splitsPair(rest, i) && /^\n|^[^\n]*[ \t]/.test(text) ? i + 1 : i
+function insertionPoint (
+    rest:string,
+    i:number,
+    text:string,
+    deleted:string,
+):number {
+    const isAfter = splitsPair(rest, i) && !deleted.includes('\n') &&
+        /^\n|^[^\n]*[ \t]/.test(text)
+    return isAfter ? i + 1 : i
+}
+
+/**
+ * The value and caret of a textarea after an insert over a selection whose
+ * deletion joined two halves into a pair. A textarea places the text by
+ * `insertionPoint()` once it is cut to `max`, while the browser places a
+ * typed text in the host as it was given. Null where nothing changes, and
+ * for any other edit.
+ */
+function placeInPair (
+    prev:string,
+    next:string,
+    prior:Offsets,
+    max:number,
+):{ value:string; caret:number }|null {
+    const start = characterEnd(prev, prior.start)
+    const end = characterEnd(prev, prior.end)
+    const rest = prev.slice(0, start) + prev.slice(end)
+    const length = next.length - rest.length
+    if (length <= 0 || !splitsPair(rest, start)) return null
+
+    const put = (text:string, at:number) => {
+        return rest.slice(0, at) + text + rest.slice(at)
+    }
+    const from = [start, start + 1].find(at => {
+        return next === put(next.slice(at, at + length), at)
+    })
+    if (from === undefined) return null
+
+    const fits = max < 0 ?
+        next :
+        cutInserted(next, from, from + length, max).value
+    const text = fits.slice(from, from + fits.length - rest.length)
+    if (!text) return null
+    const at = insertionPoint(rest, start, text, prev.slice(start, end))
+    const value = put(text, at)
+    return value === next ? null : { value, caret:at + text.length }
 }
 
 /** Whether offset `i` falls between the two halves of a pair. */

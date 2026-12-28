@@ -27,6 +27,7 @@ GLOBAL_TEST_RUNNER.onFinish(({ fail }) => {
 type MdArea = HTMLElement&{
     value:string;
     setSelectionRange(start:number, end:number):void;
+    activeFormats():string[];
 }
 
 /** Wait for a frame, in which a pending re-style runs. */
@@ -63,6 +64,18 @@ test('a server-rendered host keeps its nodes', async t => {
     t.ok(nodes.length === parsedNodes.length + 1 &&
         parsedNodes.every((node, i) => nodes[i] === node),
     'so are the nodes inside them')
+})
+
+test('a server-rendered host lists the formats at its caret', async t => {
+    const el = await waitFor('#hy-server') as MdArea
+    const inBold = SERVER_VALUE.indexOf('bold') + 1
+
+    el.focus()
+    el.setSelectionRange(inBold, inBold)
+    t.deepEqual(el.activeFormats(), ['bold'], 'the caret is in the bold')
+    const plain = SERVER_VALUE.indexOf('&')
+    el.setSelectionRange(plain, plain)
+    t.deepEqual(el.activeFormats(), [], 'and here in plain text')
 })
 
 test('a server-rendered host is a working form field', async t => {

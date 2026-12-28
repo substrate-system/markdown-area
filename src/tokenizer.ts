@@ -87,8 +87,12 @@ interface LexedBlock {
 }
 
 export function tokenizeBlocks (_value:string):Block[] {
+    return blocksOf(_value, false)
+}
+
+function blocksOf (_value:string, nested:boolean):Block[] {
     const value = normalize(_value)
-    const found = lexBlocks(value, 0, value.length)
+    const found = lexBlocks(value, 0, value.length, nested)
     if (found.length === 0 && value) {
         found.push({ tokenStart:0, tokens:[] })
     }
@@ -97,9 +101,15 @@ export function tokenizeBlocks (_value:string):Block[] {
 
 /**
  * The blocks of a normalized value between two block boundaries. Token
- * offsets count from the start of the value.
+ * offsets count from the start of the value. `nested` is passed down to
+ * `processInline()`.
  */
-function lexBlocks (value:string, from:number, to:number):LexedBlock[] {
+function lexBlocks (
+    value:string,
+    from:number,
+    to:number,
+    nested = false,
+):LexedBlock[] {
     const source = value.slice(from, to)
     const found:LexedBlock[] = []
     let offset = 0
@@ -112,7 +122,7 @@ function lexBlocks (value:string, from:number, to:number):LexedBlock[] {
         // Cut off at the block's end: an inline `raw` that differs from
         // the source must not be found in the text below.
         const upToBlock = value.slice(0, from + at + block.raw.length)
-        processBlock(block, from + at, tokens, upToBlock)
+        processBlock(block, from + at, tokens, upToBlock, nested)
         const shape = unlexed ? 'unlexed' : shapeOf(block, tokens)
         found.push({
             tokenStart:from + at,
@@ -476,12 +486,21 @@ export function tokenize (value:string):Token[] {
     return tokenizeBlocks(value).flatMap(block => block.tokens)
 }
 
-interface FenceLexCache {
+/**
+ * `tokenize()`, with the inline tokens inside each emphasis, bold,
+ * underline, strikethrough and link token as its `children`. The live
+ * preview styles the outer token only, so it must not be given these.
+ */
+export function tokenizeNested (value:string):Token[] {
+    return blocksOf(value, true).flatMap(block => block.tokens)
+}
+
+export interface FenceLexCache {
     value:string;
     blocks:Block[];
 }
 
-/** Screen a render once so Enter can reuse its local block boundaries. */
+/** Screen a render once, so that its block boundaries can be reused. */
 export function cacheFenceBlocks (
     value:string, blocks:Block[],
 ):FenceLexCache|null {
@@ -553,6 +572,7 @@ function processBlock (
     blockStart:number,
     result:Token[],
     value:string,
+    nested:boolean,
 ):void {
     const blockEnd = blockStart + block.raw.length
 
@@ -560,7 +580,7 @@ function processBlock (
         block.type === 'heading' &&
         block.raw.startsWith('#')
     ) {
-        processHeading(block, blockStart, result, value)
+        processHeading(block, blockStart, result, value, nested)
     } else if (block.type === 'hr') {
         result.push({
             kind:'thematic-break',
@@ -570,9 +590,9 @@ function processBlock (
     } else if (block.type === 'code') {
         processCode(block, blockStart, result, value)
     } else if (block.type === 'blockquote') {
-        processBlockquote(block, blockStart, result)
+        processBlockquote(block, blockStart, result, nested)
     } else if (block.type === 'list') {
-        processList(block, blockStart, result, value)
+        processList(block, blockStart, result, value, nested)
     } else if (block.type === 'html') {
         const comment = commentToken(block.raw, i => blockStart + i)
         if (comment) result.push(comment)
@@ -585,6 +605,7 @@ function processBlock (
             blockStart,
             result,
             value,
+            nested,
         )
     }
 }
@@ -594,6 +615,7 @@ function processHeading (
     blockStart:number,
     result:Token[],
     value:string,
+    nested:boolean,
 ):void {
     const depth:number = block.depth ?? 1
     const raw:string = block.raw
@@ -615,6 +637,7 @@ function processHeading (
             prefixEnd,
             children,
             value,
+            nested,
         )
     }
 
@@ -825,6 +848,7 @@ function processContainer (
     stripped:Stripped,
     raw:string,
     rawStart:number,
+    nested:boolean,
 ):Token[] {
     const result:Token[] = []
     const starts = childStarts(blocks, stripped.text)
@@ -865,7 +889,7 @@ function processContainer (
             }
         }
 
-        result.push(...processChild(child, start, source))
+        result.push(...processChild(child, start, source, nested))
     }
 
     return result
@@ -887,15 +911,16 @@ function processChild (
     child:any,
     start:number,
     { text, lineMap }:Stripped,
+    nested:boolean,
 ):Token[] {
     const inner:Token[] = []
 
     if (child.type === 'blockquote') {
-        processBlockquote(child, start, inner)
+        processBlockquote(child, start, inner, nested)
     } else if (child.type === 'list') {
-        processList(child, start, inner, text)
+        processList(child, start, inner, text, nested)
     } else if (child.type === 'html') {
-        processInline([child], start, inner, text)
+        processInline([child], start, inner, text, nested)
     } else if (child.type === 'code') {
         processNestedCode(child, start, inner, text)
     } else if (child.type !== 'checkbox' && Array.isArray(child.tokens)) {
@@ -905,6 +930,7 @@ function processChild (
         processInline(
             child.tokens, start, inner,
             known ? text.slice(0, start + child.raw.length) : text,
+            nested,
         )
     }
 
@@ -986,6 +1012,7 @@ function processBlockquote (
     block:any,
     blockStart:number,
     result:Token[],
+    nested:boolean,
 ):void {
     const raw:string = block.raw
     const blockEnd = blockStart + raw.length
@@ -1006,7 +1033,7 @@ function processBlockquote (
     }
 
     const children = processContainer(
-        block.tokens ?? [], { text, lineMap }, raw, blockStart,
+        block.tokens ?? [], { text, lineMap }, raw, blockStart, nested,
     )
 
     result.push({
@@ -1062,6 +1089,7 @@ function processList (
     blockStart:number,
     result:Token[],
     value:string,
+    nested:boolean,
 ):void {
     const items:any[] = block.items ?? []
     let itemOffset = blockStart
@@ -1073,7 +1101,7 @@ function processList (
         if (itemStart === -1) continue
 
         processListItem(
-            item, itemStart, block.ordered ?? false, result,
+            item, itemStart, block.ordered ?? false, result, nested,
         )
 
         itemOffset = itemStart + item.raw.length
@@ -1085,6 +1113,7 @@ function processListItem (
     itemStart:number,
     ordered:boolean,
     result:Token[],
+    nested:boolean,
 ):void {
     const raw:string = item.raw
     const strippedText:string = item.text ?? ''
@@ -1127,6 +1156,7 @@ function processListItem (
 
     const children = processContainer(
         item.tokens ?? [], { text:strippedText, lineMap }, raw, itemStart,
+        nested,
     )
 
     const token:Token = {
@@ -1152,11 +1182,20 @@ interface MarkedInlineToken {
     tokens?:MarkedInlineToken[];
 }
 
+// Inline tokens of `marked` that always give a token here, whose text
+// can hold more of them. An image's alt text is plain.
+const HOLDS_INLINE = new Set(['em', 'strong', 'del', 'link'])
+
+/**
+ * The tokens of a run of inline text. Only the outermost ones, unless
+ * `nested` is set: the ones inside each are then its `children`.
+ */
 function processInline (
     tokens:MarkedInlineToken[],
     baseOffset:number,
     result:Token[],
     value:string,
+    nested:boolean,
 ):void {
     let offset = baseOffset
 
@@ -1315,6 +1354,23 @@ function processInline (
                 break
         }
 
+        const holder = nested && HOLDS_INLINE.has(tk.type) ?
+            result.at(-1) :
+            undefined
+        // An autolink's text is its URL.
+        if (holder && holder.kind !== 'autolink') {
+            if (holder.kind === 'link') {
+                const close = start + linkTextEnd(tk.raw, tk.text ?? '')
+                holder.text = { start:start + 1, end:close }
+                holder.markers = [holder.markers[0], { start:close, end }]
+            }
+            holder.children = []
+            processInline(
+                tk.tokens ?? [], holder.text.start, holder.children,
+                value.slice(0, end), nested,
+            )
+        }
+
         offset = end
     }
 }
@@ -1400,6 +1456,20 @@ function altEnd (raw:string, from = 2):number {
         }
     }
     return -1
+}
+
+/**
+ * The index of the `]` that closes the text of a link in its `raw`.
+ * `marked` gives that text with the backslash before a bracket left out,
+ * though not in code. So this follows the text through `raw`.
+ */
+function linkTextEnd (raw:string, text:string):number {
+    let at = 1
+    for (let i = 0; i < text.length; i++) {
+        if (raw[at] !== text[i]) at++
+        at++
+    }
+    return at
 }
 
 /**

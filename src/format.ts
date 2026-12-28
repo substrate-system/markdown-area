@@ -1,6 +1,21 @@
 import {
+    closedFence,
+    fenceAt,
+    isSameRange,
+    linkAt,
+    type Fence,
+    type Link,
+} from './active-formats.js'
+import {
+    leaveInline,
+    toggleInline,
+    togglePending,
+    type InlineCommand,
+} from './inline-format.js'
+import {
     heading,
     lineEnd,
+    lineRange,
     lineStart,
     orderedList,
     quote,
@@ -8,6 +23,8 @@ import {
     unorderedList,
 } from './line-format.js'
 import { tokenize, type Token } from './tokenizer.js'
+
+export { insertPending, type InlineCommand } from './inline-format.js'
 
 /**
  * A Markdown formatting command, as a toolbar button or a keyboard
@@ -30,21 +47,25 @@ export interface Formatted {
     value:string;
     selStart:number;
     selEnd:number;
+    /** The new pending formats, from a command that only changes those. */
+    pending?:InlineCommand[];
 }
 
+/** `pending` holds the formats that are pending at a bare caret. */
 export type Format = (
     value:string,
     selectionStart:number,
     selectionEnd:number,
+    pending?:InlineCommand[],
 ) => Formatted
 
 // A Map, so that a name such as `constructor` is not a command.
 const FORMATS = new Map<string, Format>([
-    ['bold', toggleInline('**')],
-    ['italic', toggleInline('*')],
-    ['underline', toggleInline('__')],
+    ['bold', inlineFormat('bold')],
+    ['italic', inlineFormat('italic')],
+    ['underline', inlineFormat('underline')],
     ['code', toggleCode],
-    ['link', wrapLink],
+    ['link', toggleLink],
     ['heading', heading],
     ['quote', quote],
     ['unordered-list', unorderedList],
@@ -58,51 +79,63 @@ export function formatFor (command:string):Format|undefined {
 }
 
 /**
- * Remove `marker` where it surrounds the selection, else add it. The
- * selection keeps covering the same text.
+ * Toggle a format on the selected text, by what `activeFormats()` says it
+ * has. A bare caret leaves the run that it is in. Where it is in none, the
+ * format becomes pending, or is pending no more.
  */
-function toggleInline (marker:string):Format {
-    const length = marker.length
-    return (value, start, end) => {
-        const selected = value.slice(start, end)
-        const before = value.slice(Math.max(0, start - length), start)
-        const after = value.slice(end, end + length)
-
-        if (before === marker && after === marker) {
-            return {
-                value:value.slice(0, start - length) + selected +
-                    value.slice(end + length),
-                selStart:start - length,
-                selEnd:end - length,
-            }
-        }
-
-        return {
-            value:value.slice(0, start) + marker + selected + marker +
-                value.slice(end),
-            selStart:start + length,
-            selEnd:end + length,
+function inlineFormat (command:InlineCommand):Format {
+    return (value, start, end, pending = []) => {
+        if (start !== end) return toggleInline(command, value, start, end)
+        const left = pending.includes(command) ?
+            null :
+            leaveInline(command, value, start)
+        return left ?? {
+            value,
+            selStart:start,
+            selEnd:end,
+            pending:togglePending(command, pending),
         }
     }
 }
 
-const toggleInlineCode = toggleInline('`')
+const toggleInlineCode = inlineFormat('code')
 
-/** Inline code within one line, a fenced block across lines. */
-function toggleCode (value:string, start:number, end:number):Formatted {
+/**
+ * Take the fences off the block that the selection is in, else toggle
+ * inline code within one line, and a fenced block across lines.
+ */
+function toggleCode (
+    value:string,
+    start:number,
+    end:number,
+    pending?:InlineCommand[],
+):Formatted {
+    const tokens = tokenize(value)
+    const own = fenceAt(value, tokens, start, end)
+    if (own) return unfence(value, own, start, end)
+
     if (!value.slice(start, end).includes('\n')) {
-        return toggleInlineCode(value, start, end)
+        return toggleInlineCode(value, start, end, pending)
     }
 
     // A newline that ends the selection does not select the next line. It
     // stays selected, so that the same command again sees whole lines.
+    const lines = lineRange(value, start, end)
+    const { start:from, end:to } = lines
     const newline = value[end - 1] === '\n' ? 1 : 0
-    const from = lineStart(value, start)
-    const to = lineEnd(value, end - newline)
 
-    const blocks = fencedBlocks(tokenize(value))
-    const unfenced = unfence(value, blocks, from, to, newline)
-    if (unfenced) return unfenced
+    const blocks = fencedBlocks(tokens)
+    // A block in a list item, by its whole lines or those of its code
+    for (const block of blocks) {
+        const fence = closedFence(value, block)
+        if (!fence) continue
+        const { code } = fence
+        const isCode = from === code.start &&
+            (to === code.end || to + newline === code.end)
+        if (isCode || isSameRange(lines, fence)) {
+            return unfence(value, fence, from, to + newline)
+        }
+    }
     // Fences around part of a block would end it early.
     if (blocks.some(block => cutsBlock(value, block, from, to))) {
         return { value, selStart:start, selEnd:end }
@@ -150,44 +183,34 @@ function fence (
 }
 
 /**
- * Remove the fences of the block that the lines `from` to `to` are, or
- * whose code they are. Null where there is no such block. The tokenizer
- * finds the block: between two blocks, the lines around the selection
- * look like a pair of fences too.
+ * Remove the fences of a block. The same text of its code stays selected,
+ * or all of the code where the selection was the whole block.
  */
 function unfence (
     value:string,
-    blocks:Token[],
-    from:number,
-    to:number,
-    newline:number,
-):Formatted|null {
-    for (const { markers:[open, close] } of blocks) {
-        if (!close) continue
-        const start = lineStart(value, open.start)
-        // A list marker or quote prefix before a fence is not ours.
-        if (value.slice(start, open.start).trim()) continue
-
-        const end = lineEnd(value, close.start)
-        const codeStart = open.end + 1
-        const codeEnd = Math.max(codeStart, lineStart(value, close.start) - 1)
-        const isBlock = from === start && to === end
-        // The newline that ends the selection can be the code's own last
-        // character, before a blank last line.
-        const toBlankLine = to + newline === codeEnd && to !== codeEnd
-        const isCode = from === codeStart && (to === codeEnd || toBlankLine)
-        if (!isBlock && !isCode) continue
-
-        const code = value.slice(codeStart, codeEnd)
-        const result = value.slice(0, start) + code + value.slice(end)
-        const selEnd = start + code.length + (toBlankLine ? 0 : newline)
+    block:Fence,
+    start:number,
+    end:number,
+):Formatted {
+    const code = value.slice(block.code.start, block.code.end)
+    const result = value.slice(0, block.start) + code +
+        value.slice(block.end)
+    if (start >= block.code.start) {
+        const moved = block.code.start - block.start
         return {
             value:result,
-            selStart:start,
-            selEnd:Math.min(selEnd, result.length),
+            selStart:start - moved,
+            // The newline before the closing fence can be selected too.
+            selEnd:Math.min(end - moved, result.length),
         }
     }
-    return null
+    const newline = value[end - 1] === '\n' ? 1 : 0
+    const selEnd = block.start + code.length + newline
+    return {
+        value:result,
+        selStart:block.start,
+        selEnd:Math.min(selEnd, result.length),
+    }
 }
 
 /** Each block with a fence, closed or not, in containers too. */
@@ -199,6 +222,40 @@ function fencedBlocks (tokens:Token[]):Token[] {
         // Indented code has no fences.
         return token.markers.length ? [token] : []
     })
+}
+
+/**
+ * Take off the link that holds the selection and select its text, else
+ * make the selection a link. A bare caret keeps its place in the text,
+ * or goes to the end of it from the URL part. Without its brackets the
+ * text can be a link of its own (`[[x]]`), which goes too.
+ */
+function toggleLink (value:string, start:number, end:number):Formatted {
+    const link = linkAt(value, start, end)
+    return link ?
+        unwrapLink(value, start, end, link) :
+        wrapLink(value, start, end)
+}
+
+function unwrapLink (
+    value:string,
+    start:number,
+    end:number,
+    link:Link,
+):Formatted {
+    const text = value.slice(link.text.start, link.text.end)
+    const textEnd = link.start + text.length
+    // The text moves back over the `[`.
+    const caret = Math.min(start - 1, textEnd)
+    const bare = start === end
+    const selStart = bare ? caret : link.start
+    const selEnd = bare ? caret : textEnd
+    const result = value.slice(0, link.start) + text + value.slice(link.end)
+
+    const next = linkAt(result, selStart, selEnd)
+    return next ?
+        unwrapLink(result, selStart, selEnd, next) :
+        { value:result, selStart, selEnd }
 }
 
 /** Make the selection a link's text, and select its `url` placeholder. */

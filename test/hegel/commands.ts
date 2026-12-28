@@ -14,7 +14,7 @@ import * as gs from '@hegeldev/hegel/generators'
 import type * as hegel from '@hegeldev/hegel'
 import 'microtags/render-support'
 import '../../src/index.js'
-import { tokenize, type Token } from '../../src/tokenizer.js'
+import { tokenize, tokenizeNested, type Token } from '../../src/tokenizer.js'
 import { propertyAsync, assert, assertEqual } from './_property.js'
 import { line as mdLine, inlineText } from './_generators.js'
 import { listsOf, itemPrefix, countItems } from './_lists.js'
@@ -26,6 +26,7 @@ type MdArea = HTMLElement&{
     setSelectionRange(start:number, end:number):void;
     select():void;
     setRangeText(...args:unknown[]):void;
+    activeFormats():string[];
 }
 
 interface Sel {
@@ -441,13 +442,14 @@ propertyAsync(
 // ---------------------------------------------------------------------
 
 const FORMAT_KEYS = [
-    { key:'b', marker:'**' },
-    { key:'B', marker:'**' },
-    { key:'i', marker:'*' },
-    { key:'I', marker:'*' },
-    { key:'u', marker:'__' },
-    { key:'U', marker:'__' },
+    { key:'b', marker:'**', command:'bold' },
+    { key:'B', marker:'**', command:'bold' },
+    { key:'i', marker:'*', command:'italic' },
+    { key:'I', marker:'*', command:'italic' },
+    { key:'u', marker:'__', command:'underline' },
+    { key:'U', marker:'__', command:'underline' },
 ] as const
+type FormatKey = typeof FORMAT_KEYS[number]
 
 interface Formatted {
     value:string;
@@ -456,40 +458,130 @@ interface Formatted {
 }
 
 /**
- * README: Ctrl/Cmd+B, I, U "toggle" markers around the selection;
- * "Formatting toggles off when the same markers already surround the
- * selection. With an empty selection it inserts a pair of markers with
- * the caret between them." AGENTS.md: the check is whether "the
- * characters immediately surrounding the selection are the marker
- * string". README "Attributes": "User input beyond the limit is cut
- * off", so a wrap whose result is over `maxlength` is not made. An unwrap
- * adds no input and shrinks the value, so it is always made.
+ * README: with nothing selected and the caret in a run, a shortcut steps
+ * out past the closing marker when only spaces are before it, and else
+ * takes the markers off. Neither changes the text or needs room, and the
+ * command is then off.
  */
-function toggleModel (
-    v:string, s:number, e:number, m:string, max:number|null
-):Formatted {
-    if (isWrapped(v, s, e, m)) {
-        const ml = m.length
-        return {
-            value:v.slice(0, s - ml) + v.slice(s, e) + v.slice(e + ml),
-            start:s - ml,
-            end:e - ml,
-        }
+function checkCaretInRun (
+    el:MdArea, { command, marker }:FormatKey, before:Formatted
+):void {
+    const after = stateOf(el)
+    const { value, start } = before
+    assertEqual(after.start, after.end, 'a caret stays a caret')
+    assert(!el.activeFormats().includes(command), 'the format is off')
+    assertEqual(bareText(after.value), bareText(value), 'the text')
+    const spacesAndMarker = /^[^\S\n]*(?:[*_]+)/
+    if (after.value === value) {
+        assert(after.start > start &&
+            spacesAndMarker.test(value.slice(start, after.start)),
+        'a step out passes the closing marker')
+        return
     }
-    const next = {
-        value:v.slice(0, s) + m + v.slice(s, e) + m + v.slice(e),
-        start:s + m.length,
-        end:e + m.length,
+    assertEqual(
+        bareText(after.value.slice(0, after.start)),
+        bareText(value.slice(0, start)),
+        'the place of the caret in the text')
+    if (after.value.length === value.length) {
+        assert(spacesAndMarker.test(value.slice(start)),
+            'spaces move out only at the end of a run')
+        return
     }
-    if (max !== null && next.value.length > max) {
-        return { value:v, start:s, end:e }
-    }
-    return next
+    assert(after.value.length <= value.length - 2 * marker.length,
+        'the run loses both its markers')
 }
 
-function isWrapped (v:string, s:number, e:number, m:string):boolean {
-    const ml = m.length
-    return s >= ml && v.slice(s - ml, s) === m && v.slice(e, e + ml) === m
+/** A value without the characters that inline markers are made of. */
+function bareText (value:string):string {
+    return value.replace(/[*_`~]/g, '')
+}
+
+function selectedText ({ value, start, end }:Formatted):string {
+    return bareText(value.slice(start, end)).trim()
+}
+
+/**
+ * README: a shortcut takes its format off the selected text where all of
+ * it has the format, and else puts it on. `listed` is whether
+ * `activeFormats()` had the command before the press. The text and what
+ * is selected of it stay the same. After a removal the command is not
+ * listed. Putting it on lists it, over several blocks too, but for two
+ * cases: a selection with no text, which does not change, and one that no
+ * run can hold where it is (in code, inside a word). That one gets plain
+ * markers, and loses them again if it has them.
+ *
+ * At a bare caret outside a run, a press makes the format pending, and the
+ * next one, with `pending`, drops it.
+ */
+async function checkToggle (
+    el:MdArea,
+    fk:FormatKey,
+    before:Formatted,
+    listed:boolean,
+    pending:boolean,
+    max:number|null,
+):Promise<void> {
+    const after = stateOf(el)
+    const { value, start, end } = before
+    if (start === end && listed && !pending) {
+        checkCaretInRun(el, fk, before)
+        return
+    }
+    if (start === end) {
+        // It needs no room, so `maxlength` does not matter.
+        assertEqual(after, before, 'a press at a caret changes no text')
+        assertEqual(el.activeFormats().includes(fk.command), !pending,
+            'the format is pending, or no longer')
+        return
+    }
+    if (after.value === value) {
+        assertEqual(after, before, 'the selection of a refused press')
+        if (max === null) {
+            assert(!listed, 'a format that is there comes off')
+            return
+        }
+        // Without the limit, the press gives a longer value, or nothing.
+        el.removeAttribute('maxlength')
+        press(el, fk.key, { ctrlKey:true })
+        const free = el.value
+        if (free !== value) {
+            assert(free.length > Math.max(max, value.length),
+                'only a press over maxlength is refused')
+            press(el, 'z', { ctrlKey:true })
+        }
+        el.setAttribute('maxlength', String(max))
+        assertEqual(stateOf(el), before, 'undo of the free press')
+        return
+    }
+    if (max !== null) {
+        assert(after.value.length <= Math.max(max, value.length),
+            'the value stays within maxlength')
+    }
+    assertEqual(bareText(after.value), bareText(value), 'the text')
+    assertEqual(selectedText(after), selectedText(before),
+        'the selected text')
+    const lists = el.activeFormats().includes(fk.command)
+    if (listed) {
+        assert(!lists, 'the format is off')
+    } else if (!lists) {
+        const m = fk.marker
+        const hasMarkers = (state:Formatted) => {
+            return state.value.slice(0, state.start).endsWith(m) &&
+                state.value.slice(state.end).startsWith(m)
+        }
+        const without = {
+            value:value.slice(0, start - m.length) +
+                value.slice(start, end) + value.slice(end + m.length),
+            start:start - m.length,
+            end:end - m.length,
+        }
+        const isOff = hasMarkers(before) && after.value === without.value
+        if (isOff) {
+            assertEqual(after, without, 'plain markers come off')
+        } else {
+            assert(hasMarkers(after), 'plain markers where no run can be')
+        }
+    }
 }
 
 function stateOf (el:MdArea):Formatted {
@@ -507,11 +599,23 @@ const modGen = gs.sampledFrom([
     { metaKey:true },
 ])
 
+/** Whether a selection touches two runs of a kind that are side by side. */
+function holdsSeveralRuns (
+    { value, start, end }:Formatted, kind:string
+):boolean {
+    const runs = (tokens:Token[]):Token[] => tokens.flatMap(token => {
+        return token.kind === kind ? [token] : runs(token.children ?? [])
+    })
+    return runs(tokenizeNested(value)).filter(({ markers }) => {
+        return markers[0].start < end && start < markers.at(-1)!.end
+    }).length > 1
+}
+
 /**
  * Two presses of one shortcut, each checked against the toggle rule, then
- * one undo per press that changed the value. From a wrap, the second
- * press is the unwrap that restores the start (the involution); from an
- * unwrap or a refused wrap, it follows the same rule.
+ * one undo per press that changed the value. Where the first press only
+ * put a run around the selection, the second one restores the start (the
+ * involution).
  */
 async function toggleCase (tc:hegel.TestCase):Promise<void> {
     const raw = tc.draw(formatValue, 'value')
@@ -531,44 +635,59 @@ async function toggleCase (tc:hegel.TestCase):Promise<void> {
             gs.integers({ minValue:0, maxValue:len + 6 })
         ), 'maxlength')
         if (max !== null) el.setAttribute('maxlength', String(max))
-        const s0 = { value:v0, start:s, end:e }
-        const m1 = toggleModel(v0, s, e, fk.marker, max)
 
         el.focus()
         el.setSelectionRange(s, e)
         await task()
-        assertEqual(stateOf(el), s0, 'start state')
+        assertEqual(stateOf(el), { value:v0, start:s, end:e }, 'start state')
 
-        const states = [s0]
-        let n = inputs.n
-        press(el, fk.key, mods)
-        const s1 = stateOf(el)
-        assertEqual(s1, m1, 'first press follows the toggle rule')
-        assertEqual(inputs.n - n, s1.value === v0 ? 0 : 1,
-            'input events after the first press')
-        if (s1.value !== v0) states.push(s1)
-
-        await task()
-        const m2 = toggleModel(s1.value, s1.start, s1.end, fk.marker, max)
-        n = inputs.n
-        press(el, fk.key, mods)
-        const s2 = stateOf(el)
-        if (s1.value.length > v0.length) {
-            // Wrap-first: the second press must unwrap exactly.
-            assertEqual(s2, s0, 'second press restores')
+        const states = [stateOf(el)]
+        // The state before each press that changed the value. A step out
+        // of a run moves the caret alone, and is no history step.
+        const undone:Formatted[] = []
+        const listed:boolean[] = []
+        let pending = false
+        for (const nth of ['first', 'second']) {
+            const before = stateOf(el)
+            listed.push(el.activeFormats().includes(fk.command))
+            const n = inputs.n
+            press(el, fk.key, mods)
+            const after = stateOf(el)
+            tc.note(`${nth} press: ${JSON.stringify(after)}`)
+            assertEqual(inputs.n - n, after.value === before.value ? 0 : 1,
+                `input events after the ${nth} press`)
+            await checkToggle(
+                el, fk, before, listed.at(-1)!, pending, max)
+            pending = s === e && !listed.at(-1)
+            if (after.value !== before.value) {
+                states.push(after)
+                undone.push(before)
+            }
+            await task()
         }
-        assertEqual(s2, m2, 'second press follows the toggle rule')
-        assertEqual(inputs.n - n, s2.value === s1.value ? 0 : 1,
-            'input events after the second press')
-        if (s2.value !== s1.value) states.push(s2)
+
+        const [, wrapped] = states
+        const m = fk.marker
+        // Not where the selection had a marker of another run at its edge:
+        // the new run does not hold that one, so it is not selected.
+        // Nor where markers in the text pair up with the new ones: `a* *b`
+        // gives the two runs `*a* *b*`, and each of them comes off.
+        const isPlainRun = s !== e && !listed[0] && listed[1] &&
+            !holdsSeveralRuns(wrapped, KIND_OF[m]) &&
+            wrapped.value === v0.slice(0, s) + m + v0.slice(s, e) + m +
+                v0.slice(e) &&
+            wrapped.start === s + m.length && wrapped.end === e + m.length
+        if (isPlainRun) {
+            assertEqual(states[2], states[0], 'second press restores')
+        }
 
         // Each press that changed the value is one history step: undo
         // walks back through them to the start, selection included.
-        for (let i = states.length - 1; i > 0; i--) {
+        for (const before of undone.reverse()) {
             await task()
             press(el, 'z', mods)
-            assertEqual(stateOf(el), states[i - 1],
-                `undo ${states.length - i} returns to the state before`)
+            assertEqual(stateOf(el), before,
+                'undo returns to the state before the press')
         }
     } finally {
         inputs.stop()
@@ -580,6 +699,78 @@ propertyAsync(
     'formatting-shortcut-toggle-involution: a wrap is undone by the ' +
         'same shortcut and by one undo',
     tc => toggleCase(tc),
+    { weight:0.3 }
+)
+
+/** Words with a space between them, some of them in runs, two deep. */
+const runWord = gs.sampledFrom(['a', 'bb', 'c d', 'eé'])
+const runPart = gs.oneOf(
+    runWord,
+    gs.tuples(
+        gs.sampledFrom(['**', '*', '__', '~~', '`']), runWord
+    ).map(([m, word]) => m + word + m),
+    gs.tuples(
+        gs.sampledFrom([
+            ['**', '*'], ['*', '**'], ['__', '*'], ['**', '__'],
+        ] as const),
+        runWord, runWord, runWord,
+    ).map(([[outer, inner], a, b, c]) => {
+        return `${outer}${a} ${inner}${b}${inner} ${c}${outer}`
+    }),
+    gs.just('[a b](u)'),
+)
+
+propertyAsync(
+    'formatting-shortcut-toggle-involution (whole words of one block): ' +
+        'each press shows the opposite state',
+    async tc => {
+        const prefix = tc.draw(
+            gs.sampledFrom(['', '- ', '> ', '# ']), 'prefix')
+        const parts = tc.draw(
+            gs.arrays(runPart, { minSize:1, maxSize:4 }), 'parts')
+        const fk = tc.draw(gs.sampledFrom([...FORMAT_KEYS]), 'key')
+        const el = makeHost()
+        try {
+            el.value = prefix + parts.join(' ')
+            const v0 = el.value
+            // From the start of one word to the end of the same or a
+            // later one, without the markers around them, and not in a URL
+            const words = [...v0.matchAll(/[a-zé]+(?!\))/g)]
+                .map(match => [match.index, match.index + match[0].length])
+            const [from, to] = sortedPair(
+                tc.draw(gs.integers({
+                    minValue:0, maxValue:words.length - 1,
+                }), 'from'),
+                tc.draw(gs.integers({
+                    minValue:0, maxValue:words.length - 1,
+                }), 'to'),
+            )
+            el.focus()
+            el.setSelectionRange(words[from][0], words[to][1])
+            await task()
+            // Inside code a shortcut writes plain text.
+            const formats = el.activeFormats()
+            const listed = formats.includes(fk.command)
+            if (formats.includes('code') && !listed) return
+
+            let was = listed
+            for (const nth of ['first', 'second']) {
+                const before = stateOf(el)
+                press(el, fk.key, { ctrlKey:true })
+                const after = stateOf(el)
+                tc.note(`${nth} press: ${JSON.stringify(after)}`)
+                assertEqual(bareText(after.value), bareText(v0), 'the text')
+                assertEqual(selectedText(after), selectedText(before),
+                    'the selected text')
+                const is = el.activeFormats().includes(fk.command)
+                assert(is !== was, `the ${nth} press toggles the command`)
+                was = is
+                await task()
+            }
+        } finally {
+            el.remove()
+        }
+    },
     { weight:0.3 }
 )
 
@@ -595,13 +786,14 @@ propertyAsync(
         'unwrap shrinks the value even when it is over the limit',
     async tc => {
         const fk = tc.draw(gs.sampledFrom([...FORMAT_KEYS]), 'key')
-        const inner = tc.draw(gs.text({
-            alphabet:'abc \n',
-            minSize:0,
-            maxSize:10
-        }), 'inner')
-        const pre = tc.draw(gs.text({ alphabet:'xy ', maxSize:4 }), 'pre')
-        const post = tc.draw(gs.text({ alphabet:'xy ', maxSize:4 }), 'post')
+        // A run: no whitespace inside its markers, and none of them
+        // inside a word.
+        const inner = tc.draw(gs.tuples(
+            gs.text({ alphabet:'abc', minSize:1, maxSize:4 }),
+            gs.sampledFrom(['', ' b', '  b', '\nb', ' b\nc'])
+        ).map(parts => parts.join('')), 'inner')
+        const pre = tc.draw(gs.sampledFrom(['', ' ', 'x ', 'xy  ']), 'pre')
+        const post = tc.draw(gs.sampledFrom(['', ' ', ' x', '  yx']), 'post')
         const el = makeHost()
         try {
             const m = fk.marker

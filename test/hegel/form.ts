@@ -18,6 +18,12 @@ import * as gs from '@hegeldev/hegel/generators'
 import 'microtags/render-support'
 import '../../src/index.js'
 import { UndoHistory } from '../../src/history.js'
+import { activeFormats } from '../../src/active-formats.js'
+import {
+    insertPending,
+    type FormatCommand,
+    type InlineCommand,
+} from '../../src/format.js'
 import {
     propertyAsync as registerAsync,
     assert,
@@ -78,6 +84,7 @@ type MdArea = HTMLElement&{
     checkValidity():boolean;
     setCustomValidity(msg:string):void;
     formStateRestoreCallback(state:unknown, mode:string):void;
+    activeFormats():FormatCommand[];
 }
 
 interface Sel { start:number; end:number }
@@ -815,6 +822,40 @@ async function settleForm (
     checkFormData(s, `a ${w} after ${label}`)
 }
 
+/**
+ * The formats that are pending in the host: `activeFormats()` lists them,
+ * and the text around the caret does not have them.
+ */
+function pendingFormats (
+    el:MdArea,
+    value:string,
+    { start, end }:Sel,
+):InlineCommand[] {
+    const ofText = activeFormats(value, start, end)
+    const pending = el.activeFormats().filter(it => !ofText.includes(it))
+    assert(!pending.length || start === end, 'no format pends on a selection')
+    const inline = pending.filter((it):it is InlineCommand => {
+        return ['bold', 'italic', 'underline', 'code'].includes(it)
+    })
+    assertEqual(inline, pending, 'only inline formats can be pending')
+    return inline
+}
+
+/**
+ * The value after an insert at a selection. README "Format commands":
+ * pending formats go around the inserted text, which a textarea has not.
+ */
+function insertedValue (
+    value:string,
+    { start, end }:Sel,
+    text:string,
+    pending:InlineCommand[],
+):string {
+    return pending.length ?
+        insertPending(value, start, text, pending).value :
+        value.slice(0, start) + text + value.slice(end)
+}
+
 /** Focus the host and select a range, as a user would before an edit. */
 async function selectInHost (tc:hegel.TestCase, s:FormState):Promise<Sel> {
     const sel = drawSel(tc, s.value)
@@ -846,13 +887,14 @@ const formMachine:hegel.stateful.StateMachine<FormState> = {
                 tc.assume(enabled(s))
                 const t = tc.draw(typedText, 'text')
                 const sel = await selectInHost(tc, s)
+                const pending = pendingFormats(s.rig.el, s.value, sel)
                 const n0 = inputs(s.rig)
                 userEdit('insertText', t)
                 assertEqual(inputs(s.rig) - n0, 1, 'input events of typing')
                 const prev = s.value
-                pushModel(s, prev.slice(0, sel.start) + t + prev.slice(sel.end))
+                pushModel(s, insertedValue(prev, sel, t, pending))
                 twinEdit(s, prev, sel, userEdit, t)
-                assertEqual(s.rig.tw.value, s.value,
+                assertEqual(s.rig.tw.value, insertedValue(prev, sel, t, []),
                     'textarea twin vs model after typing (oracle check)')
                 await settleForm(tc, s, `typing ${JSON.stringify(t)}`)
             }
@@ -863,14 +905,15 @@ const formMachine:hegel.stateful.StateMachine<FormState> = {
                 tc.assume(enabled(s))
                 const t = tc.draw(scriptText, 'text')
                 const sel = await selectInHost(tc, s)
+                const pending = pendingFormats(s.rig.el, s.value, sel)
                 const n0 = inputs(s.rig)
                 scriptEdit('insertText', t)
                 assertEqual(inputs(s.rig) - n0, 1,
                     'input events of execCommand')
                 const prev = s.value
-                pushModel(s, prev.slice(0, sel.start) + t + prev.slice(sel.end))
+                pushModel(s, insertedValue(prev, sel, t, pending))
                 twinEdit(s, prev, sel, scriptEdit, t)
-                assertEqual(s.rig.tw.value, s.value,
+                assertEqual(s.rig.tw.value, insertedValue(prev, sel, t, []),
                     'textarea twin vs model after execCommand (oracle check)')
                 await settleForm(tc, s, `execCommand ${JSON.stringify(t)}`)
             }
@@ -1592,6 +1635,8 @@ interface ReentrantState {
     kind:ListenerKind;
     /** InputEvent objects the page's listener saw on the host. */
     leaked:number;
+    /** Whether Ctrl+B at a caret can have made bold pending. */
+    canPend:boolean;
 }
 
 const DASH = '\u2014'
@@ -1655,6 +1700,11 @@ async function twinUserEdit (
     el.focus()
     el.setSelectionRange(sel.start, sel.end)
     await task()
+    const pending = pendingFormats(el, before, sel)
+    assertEqual(pending, pending.length ? ['bold'] : [], 'pending formats')
+    assert(!pending.length || s.canPend, 'only Ctrl+B makes bold pending')
+    // Text of only whitespace leaves it pending.
+    if (text.trim()) s.canPend = false
     inNativeEdit = edit === userEdit
     try {
         edit('insertText', text)
@@ -1666,10 +1716,26 @@ async function twinUserEdit (
     // listener's own `execCommand` as recursive; a real keystroke is no
     // command. So the twin is an oracle for the other listeners only.
     if (s.kind === 'execCommand') return
+    let { start, end } = sel
+    let typed = text
+    if (pending.length) {
+        // The twin gets the same value by an insert of what differs.
+        const want = insertPending(before, start, text, pending).value
+        const added = want.length - before.length
+        start = 0
+        while (start < before.length && before[start] === want[start]) {
+            start++
+        }
+        end = before.length
+        while (end > start && before[end - 1] === want[end - 1 + added]) {
+            end--
+        }
+        typed = want.slice(start, end + added)
+    }
     tw.value = before
     tw.focus()
-    tw.setSelectionRange(sel.start, sel.end)
-    edit('insertText', text)
+    tw.setSelectionRange(start, end)
+    edit('insertText', typed)
     assertEqual(el.value, tw.value,
         'value vs textarea twin with the same listener after inserting ' +
         `${JSON.stringify(text)} at ${sel.start}..${sel.end} into ` +
@@ -1723,6 +1789,7 @@ const reentrantMachine:hegel.stateful.StateMachine<ReentrantState> = {
             el.setSelectionRange(sel.start, sel.end)
             await task()
             press(el, 'b', { ctrlKey:true })
+            if (sel.start === sel.end) s.canPend = true
             await settleReentrant(tc, s, 'Ctrl+B')
         },
     },
@@ -1742,7 +1809,7 @@ async function reentrantCase (
                 children,
                 twinDefault:children,
             })
-            const s:ReentrantState = { rig, kind, leaked:0 }
+            const s:ReentrantState = { rig, kind, leaked:0, canPend:false }
             const { el, tw } = rig
             el.addEventListener('input', e => {
                 if (e instanceof InputEvent) s.leaked++

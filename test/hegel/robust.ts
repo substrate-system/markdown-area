@@ -334,9 +334,11 @@ interface Probe {
  * seen.
  */
 function installProbe ():Probe {
-    const doc = document as Document&Record<string, unknown>
-    const addEL = Document.prototype.addEventListener
-    const rmEL = Document.prototype.removeEventListener
+    // `src/` calls these from the prototype (ADR-033), so a member put on
+    // `document` itself would see nothing.
+    const events = EventTarget.prototype
+    const addEL = events.addEventListener
+    const rmEL = events.removeEventListener
     const RawMO = window.MutationObserver
     const observe = RawMO.prototype.observe
     const disconnect = RawMO.prototype.disconnect
@@ -347,8 +349,8 @@ function installProbe ():Probe {
         delivered:new Map(),
         frames:new Set(),
         restore () {
-            Reflect.deleteProperty(doc, 'addEventListener')
-            Reflect.deleteProperty(doc, 'removeEventListener')
+            events.addEventListener = addEL
+            events.removeEventListener = rmEL
             RawMO.prototype.observe = observe
             RawMO.prototype.disconnect = disconnect
             window.MutationObserver = RawMO
@@ -356,25 +358,27 @@ function installProbe ():Probe {
             window.cancelAnimationFrame = rawCancelRaf
         },
     }
-    doc.addEventListener = function (
-        this:Document,
+    events.addEventListener = function (
+        this:EventTarget,
         type:string,
         listener:EventListenerOrEventListenerObject|null,
         options?:boolean|AddEventListenerOptions
     ) {
-        if (type === 'selectionchange' && listener) {
+        if (this === document && type === 'selectionchange' &&
+            listener) {
             p.selection.add(listener)
         }
         return addEL.call(this, type,
             listener as EventListenerOrEventListenerObject, options)
     }
-    doc.removeEventListener = function (
-        this:Document,
+    events.removeEventListener = function (
+        this:EventTarget,
         type:string,
         listener:EventListenerOrEventListenerObject|null,
         options?:boolean|EventListenerOptions
     ) {
-        if (type === 'selectionchange' && listener) {
+        if (this === document && type === 'selectionchange' &&
+            listener) {
             p.selection.delete(listener)
         }
         return rmEL.call(this, type,
@@ -878,6 +882,26 @@ function isCommandFault (err:unknown):boolean {
     return err instanceof Error && err.message === COMMAND_FAULT
 }
 
+/** Whether a textarea with `value` fires `input` for the same command. */
+function firesInTextarea (
+    value:string,
+    start:number,
+    end:number,
+    command:string,
+    text?:string,
+):boolean {
+    const twin = document.createElement('textarea')
+    document.body.append(twin)
+    let fired = false
+    twin.addEventListener('input', () => { fired = true })
+    twin.value = value
+    twin.focus()
+    twin.setSelectionRange(start, end)
+    userEdit(command, text)
+    twin.remove()
+    return fired
+}
+
 async function commandThrowCase (
     tc:TC,
     when:gs.PrintableGenerator<ThrowAt>,
@@ -923,7 +947,10 @@ async function commandThrowCase (
             assertEqual(after, before, 'value after a throw before editing')
         }
         // README: input fires once for each execCommand edit a page makes.
-        assertEqual(inputs, after !== before ? 1 : 0,
+        // Text over the same text is an edit too, where it is in a textarea.
+        const isEdit = after !== before ||
+            (at === 'after' && firesInTextarea(before, a, b, command, text))
+        assertEqual(inputs, isEdit ? 1 : 0,
             'input events after a throwing command')
 
         // The next edit commits on its own, and one undo takes back

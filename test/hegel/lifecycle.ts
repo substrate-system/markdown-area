@@ -271,9 +271,11 @@ interface Probes {
  * duration of one case. Only what is created during the case is seen.
  */
 function probe (tornDown:() => boolean):Probes {
-    const doc = document as Document&Record<string, unknown>
-    const addEL = Document.prototype.addEventListener
-    const rmEL = Document.prototype.removeEventListener
+    // `src/` calls these from the prototype (ADR-033), so a member put on
+    // `document` itself would see nothing.
+    const events = EventTarget.prototype
+    const addEL = events.addEventListener
+    const rmEL = events.removeEventListener
     const observe = MutationObserver.prototype.observe
     const disconnect = MutationObserver.prototype.disconnect
     const p:Probes = {
@@ -282,33 +284,35 @@ function probe (tornDown:() => boolean):Probes {
         frames:new Set(),
         lateFrames:0,
         restore () {
-            Reflect.deleteProperty(doc, 'addEventListener')
-            Reflect.deleteProperty(doc, 'removeEventListener')
+            events.addEventListener = addEL
+            events.removeEventListener = rmEL
             MutationObserver.prototype.observe = observe
             MutationObserver.prototype.disconnect = disconnect
             window.requestAnimationFrame = rawRaf
             window.cancelAnimationFrame = rawCancelRaf
         },
     }
-    doc.addEventListener = function (
-        this:Document,
+    events.addEventListener = function (
+        this:EventTarget,
         type:string,
         listener:EventListenerOrEventListenerObject|null,
         options?:boolean|AddEventListenerOptions
     ) {
-        if (type === 'selectionchange' && listener) {
+        if (this === document && type === 'selectionchange' &&
+            listener) {
             p.selection.add(listener)
         }
         return addEL.call(this, type,
             listener as EventListenerOrEventListenerObject, options)
     }
-    doc.removeEventListener = function (
-        this:Document,
+    events.removeEventListener = function (
+        this:EventTarget,
         type:string,
         listener:EventListenerOrEventListenerObject|null,
         options?:boolean|EventListenerOptions
     ) {
-        if (type === 'selectionchange' && listener) {
+        if (this === document && type === 'selectionchange' &&
+            listener) {
             p.selection.delete(listener)
         }
         return rmEL.call(this, type,

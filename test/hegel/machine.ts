@@ -17,7 +17,8 @@
  *     5 inputs, 7 maxlength, 8 isolation (1-4 on every host, not only
  *     the one the op touched), 13 composingWrite (frames that wrote a
  *     host while its model was composing), error (an error reported to
- *     `window` from a listener or a frame)
+ *     `window` from a listener or a frame), 15 pending (the pending
+ *     formats of the model are active)
  *   settled (sampled; a microtask plus two frames, no open composition):
  *     1 again (a re-style keeps the value), 9 lineEnd, 10 markup,
  *     11 editable, 12 setup (selectionchange listeners and test
@@ -31,7 +32,7 @@
  *
  * Hegel reruns the body while shrinking: every case creates its own
  * hosts and forms with unique ids and restores every global it patches
- * (`requestAnimationFrame`, `document.addEventListener`,
+ * (`requestAnimationFrame`, `EventTarget.prototype.addEventListener`,
  * `UndoHistory.groupTimeout`, the highlighter, `Prism.languages.hm`) in
  * a `finally`.
  */
@@ -45,8 +46,15 @@ import {
     type MarkdownAreaElement,
 } from '../../src/index.js'
 import { renderPreview, escapeHtml } from '../../src/live-preview.js'
+import { tokenizeNested, type Token } from '../../src/tokenizer.js'
 import { serializeNodes } from '../../src/serialize.js'
 import { UndoHistory } from '../../src/history.js'
+import {
+    formatFor,
+    insertPending,
+    type FormatCommand,
+    type InlineCommand,
+} from '../../src/format.js'
 import { prism } from '../../src/prism.js'
 import { Lexer } from 'marked'
 import { BASE_CASES } from './_property.js'
@@ -200,7 +208,17 @@ const fencedDoc = gs.tuples(
     return (before ? before + '\n\n' : '') + fence + after
 })
 
-const valueGen = gs.oneOf(markdown, fencedDoc)
+/** A short value that is mostly one link, so that Ctrl/Cmd+K is in it. */
+const linkDoc = gs.tuples(
+    gs.sampledFrom(['', 'a ', '- ', '> ', '**']),
+    gs.sampledFrom([
+        '[text](url)', '[a **b**](u "t")', '[](u)', '[![i](p)](u)',
+        '[a\\]b](u)', '[``](u``)', '[a\n> b](u)', '[ref][x]', '[[x]]',
+    ]),
+    gs.sampledFrom(['', ' z', '**', '\n\n[x]: u']),
+).map(parts => parts.join(''))
+
+const valueGen = gs.oneOf(markdown, fencedDoc, linkDoc)
 
 const TYPED = [
     'a', 'x', ' ', '*', '_', '#', '-', '>', '`', '1', '.', '[', ']',
@@ -355,6 +373,12 @@ interface HostModel {
     composing:boolean;
     /** The open composition has edits that are not in `hist` yet. */
     composeDirty:boolean;
+    /** The value the open composition started on. */
+    composeFrom:string;
+    /** Where it started, if formats were pending there. */
+    composeAt:number|null;
+    /** The formats that are pending, and the bare caret they are at. */
+    pending:{ at:number; formats:InlineCommand[] }|null;
 }
 
 interface Op {
@@ -444,23 +468,82 @@ function clearHist (h:HostModel, v:string):void {
     h.value = v
     h.hist = [v]
     h.cursor = 0
+    h.pending = null
 }
 
 /**
  * A commit that pushes an undo step (strict mode: never grouped). The
- * commits of a composition are one step, pushed at its end.
+ * commits of a composition are one step, pushed at its end, and keep the
+ * pending formats at `caret`, where the edit leaves it.
  */
-function commit (h:HostModel, next:string):void {
+function commit (h:HostModel, next:string, caret?:number):void {
     h.value = next
-    if (h.composing) h.composeDirty = true
-    else pushStep(h, next)
+    if (!h.composing) {
+        h.pending = null
+        pushStep(h, next)
+        return
+    }
+    h.composeDirty = true
+    if (!h.pending) return
+    const at = boundaries(next).find(it => it >= (caret ?? Infinity))
+    h.pending = at === undefined ? null : { ...h.pending, at }
 }
 
-function endCompose (h:HostModel):void {
+/**
+ * The end of a composition, also one that is abandoned. README "Format
+ * commands": its text takes the pending formats up now, with one more
+ * `input`.
+ */
+function endCompose (S:MState, h:HostModel):void {
+    if (!h.composing) return
     h.composing = false
+    const { pending, value, composeFrom:from, composeAt:at } = h
+    if (pending && value === from) {
+        if (pending.at !== at) h.pending = null
+    } else if (pending) {
+        h.pending = null
+        const length = value.length - from.length
+        const text = value.slice(at!, at! + length)
+        if (length > 0 && value === splice(from, at!, at!, text)) {
+            const taken = takenUp(h, from, at!, text, pending.formats)
+            if (taken && taken.value !== value) {
+                S.op.expect[h.i]++
+                h.value = taken.value
+            }
+            h.pending = taken?.pending ?? null
+        }
+    }
     if (!h.composeDirty) return
     h.composeDirty = false
     pushStep(h, h.value)
+}
+
+/** README: a change of the selection drops the pending formats. */
+function moveTo (h:HostModel, s:number, e:number):void {
+    if (s !== e || h.pending?.at !== s) h.pending = null
+}
+
+/**
+ * README "Format commands": the value once `text`, inserted at `at`, has
+ * taken `formats` up, and the ones still pending. Null where the text goes
+ * in plain and ends them: a line break, or no room for the markers. The
+ * value is that of the pure function, which `test/format.ts` checks.
+ */
+function takenUp (
+    h:HostModel,
+    from:string,
+    at:number,
+    text:string,
+    formats:InlineCommand[],
+):Pick<HostModel, 'value'|'pending'>|null {
+    if (!text || text.includes('\n')) return null
+    const { value, selEnd, pending } = insertPending(from, at, text, formats)
+    const max = maxOf(h)
+    if (max >= 0 && value.length > max) return null
+    return {
+        value,
+        pending:pending.length ? { at:selEnd, formats:pending } : null,
+    }
 }
 
 function pushStep (h:HostModel, next:string):void {
@@ -477,8 +560,9 @@ function pushStep (h:HostModel, next:string):void {
  * The textarea rule for a user-path edit that replaces `[s,e)` with `t`
  * (typing, `insertLineBreak`, delete, a wrapped `execCommand`): the
  * inserted text is cut to the room left by maxlength, never splitting a
- * pair. An edit is a commit with one `input`; an edit cut to nothing
- * that changes nothing fires none.
+ * pair. An edit is a commit with one `input`; text cut to nothing at a
+ * caret fires none. Over a selection it is an edit, even if the kept text
+ * is the text that was selected.
  */
 function userCommit (
     S:MState,
@@ -492,6 +576,17 @@ function userCommit (
     S.op.userPath = true
     S.op.overBefore = max >= 0 && v.length > max
     if (e === s && t === '') return
+    const taken = h.pending && !h.composing ?
+        takenUp(h, v, h.pending.at, t, h.pending.formats) :
+        null
+    if (taken) {
+        S.op.expect[h.i] = 1
+        commit(h, taken.value)
+        h.pending = taken.pending
+        return
+    }
+    // Any other edit ends them, one that is cut to nothing too.
+    if (!h.composing) h.pending = null
     let ins = t
     let cut = false
     if (max >= 0 && v.length - (e - s) + t.length > max) {
@@ -504,9 +599,9 @@ function userCommit (
     // cut is not modelled here, so such cases are rejected.
     if (h.composing && cut) rejectCase(S, h)
     const next = splice(v, s, e, ins)
-    if (cut && next === v) return
+    if (cut && next === v && s === e) return
     S.op.expect[h.i] = 1
-    commit(h, next)
+    commit(h, next, s + ins.length)
 }
 
 /**
@@ -563,13 +658,16 @@ function makeHost (S:MState, i:number, parent:Parent):HostModel {
         connected:false,
         composing:false,
         composeDirty:false,
+        composeFrom:'',
+        composeAt:null,
+        pending:null,
     }
     // Added before setup: the element's capture listener still runs first
     // on the target and stops the browser's own `input` events, so this
     // sees only the element's re-dispatched ones.
     el.addEventListener('input', () => { h.inputs++ })
     // A composition cannot continue without focus.
-    el.addEventListener('blur', () => { endCompose(h) })
+    el.addEventListener('blur', () => { endCompose(S, h) })
     h.obs.observe(el, { childList:true, subtree:true, characterData:true })
     return h
 }
@@ -629,6 +727,7 @@ async function focusFor (
     s:number,
     e:number,
 ):Promise<boolean> {
+    moveTo(h, s, e)
     const focused = await select(h.el, s, e)
     if (editable(S, h) && !focused) {
         throw new MachineViolation(
@@ -675,7 +774,9 @@ function rule (kind:string, weight:number, body:RuleBody) {
             S.before = S.hosts.map(h => h.inputs)
             await body(tc, S)
             for (const h of S.hosts) {
-                if (h.composing && !editable(S, h)) endCompose(h)
+                if (editable(S, h)) continue
+                if (h.composing) endCompose(S, h)
+                h.pending = null
             }
             S.op.delta = S.hosts.map((h, i) => h.inputs - S.before[i])
             RUN.ops.add(kind)
@@ -803,11 +904,16 @@ async function scriptOp (tc:TC, S:MState, del:boolean):Promise<void> {
     // Deleting a selection can also join two lone halves into a pair, and
     // the textarea then picks the side the text goes on.
     const joins = s < e && splitsPair(v.slice(0, s) + v.slice(e), s)
-    const twin = (split || joins) && editable(S, h) ?
+    // It refuses a text that starts with a CRLF where there is no room.
+    const max = maxOf(h)
+    const refused = !h.composing && s < e && text.startsWith('\r\n') &&
+        max >= 0 && v.length - (e - s) >= max
+    const twin = (split || joins || refused) && editable(S, h) ?
         twinEdit(S, h, s, e, del ? null : text) :
         null
     h.el.focus()
     h.el.setSelectionRange(s, e)
+    moveTo(h, s, e)
     if (document.activeElement !== h.el) {
         if (editable(S, h)) {
             throw new MachineViolation(
@@ -820,12 +926,11 @@ async function scriptOp (tc:TC, S:MState, del:boolean):Promise<void> {
     // README "Programmatic changes": like the same edit to a textarea,
     // which normalizes the inserted newlines.
     if (twin) {
-        const max = maxOf(h)
         if (h.composing && max >= 0 && twin.value.length > max) {
             rejectCase(S, h)
         }
         S.op.userPath = true
-        S.op.overBefore = maxOf(h) >= 0 && v.length > maxOf(h)
+        S.op.overBefore = max >= 0 && v.length > max
         // README: one `input` event per page edit. A textarea fires one
         // per line of a multi-line insert in Chromium.
         S.op.expect[h.i] = Math.min(twin.inputs, 1)
@@ -956,30 +1061,68 @@ function enterExpected (v:string, s:number, e:number, max:number):string {
 
 type FormatKey = 'b'|'i'|'u'|'k'
 
-const MARKERS:Record<'b'|'i'|'u', string> = { b:'**', i:'*', u:'__' }
+const COMMANDS:Record<FormatKey, FormatCommand> = {
+    b:'bold',
+    i:'italic',
+    u:'underline',
+    k:'link',
+}
 
-/** AGENTS.md "Selection API and formatting": wrap, or unwrap if wrapped. */
+/**
+ * README "Format commands": the link that Ctrl/Cmd+K takes off. It holds
+ * all of the selection, or has the caret between its first character and
+ * its last.
+ */
+function linkAround (tokens:Token[], s:number, e:number):Token|undefined {
+    const bare = s === e ? 1 : 0
+    const all = (tks:Token[]):Token[] =>
+        tks.flatMap(tk => [tk, ...all(tk.children ?? [])])
+    return all(tokens).find(({ kind, markers }) => kind === 'link' &&
+        markers[0].start + bare <= s && e <= markers.at(-1)!.end - bare)
+}
+
+/** `v` with that link as its text, and any link this makes too. */
+function unlinked (v:string, s:number, e:number):string|null {
+    const link = linkAround(tokenizeNested(v), s, e)
+    if (!link) return null
+    const { start } = link.markers[0]
+    const text = v.slice(link.text.start, link.text.end)
+    const end = start + text.length
+    const next = splice(v, start, link.markers.at(-1)!.end, text)
+    const caret = Math.min(s - 1, end)
+    return (s === e ?
+        unlinked(next, caret, caret) :
+        unlinked(next, start, end)) ?? next
+}
+
+/**
+ * The value a shortcut gives, and the pending formats after it. The link
+ * rule is stated here. For the others
+ * it is their command's pure transform, which `test/format.ts` and the
+ * toggle properties in `commands.ts` check, as this machine checks the
+ * state around it. An inline command moves markers only, so the text must
+ * be the same without them.
+ */
 function formatModel (
     v:string,
     s:number,
     e:number,
     key:FormatKey,
-):{ value:string; unwrap:boolean } {
+    held:InlineCommand[],
+):{ value:string; pending:InlineCommand[] } {
     if (key === 'k') {
-        return {
-            value:splice(v, s, e, `[${v.slice(s, e)}](url)`),
-            unwrap:false
-        }
+        const value = unlinked(v, s, e) ??
+            splice(v, s, e, `[${v.slice(s, e)}](url)`)
+        return { value, pending:[] }
     }
-    const m = MARKERS[key]
-    const ml = m.length
-    if (v.slice(Math.max(0, s - ml), s) === m && v.slice(e, e + ml) === m) {
-        return {
-            value:v.slice(0, s - ml) + v.slice(s, e) + v.slice(e + ml),
-            unwrap:true,
-        }
+    const { value, pending = [] } =
+        formatFor(COMMANDS[key])!(v, s, e, held)
+    const bare = (text:string) => text.replace(/[*_~]/g, '')
+    if (bare(value) !== bare(v)) {
+        throw new Error(`${COMMANDS[key]} changed the text of ` +
+            `${JSON.stringify(v)} at ${s}..${e}: ${JSON.stringify(value)}`)
     }
-    return { value:splice(v, s, e, m + v.slice(s, e) + m), unwrap:false }
+    return { value, pending }
 }
 
 type HistoryChannel = 'key'|'keyAlt'|'beforeinput'
@@ -1040,12 +1183,14 @@ function sameFlags (a:object, b:object):boolean {
  * group the reinsert ends is not modelled.
  */
 async function freshSetup (
+    S:MState,
     h:HostModel,
     insert:() => void,
 ):Promise<void> {
     insert()
     h.connected = true
-    endCompose(h)
+    h.pending = null
+    endCompose(S, h)
     if (h.hist[h.cursor] !== h.value) clearHist(h, h.value)
     await micro()
 }
@@ -1093,6 +1238,7 @@ const RULES = {
         // ADR-025: `setRangeText()` fires no events and adds no history,
         // as with a textarea. The history entry stays where it was.
         h.value = next
+        h.pending = null
     }),
 
     setValue:rule('setValue', 1, async (tc, S) => {
@@ -1128,6 +1274,9 @@ const RULES = {
         // text is an empty bullet) reads back as its render: the value
         // check tags that `gap`.
         const next = enterExpected(v, s, e, max)
+        // An Enter that a list takes drops them, also where neither the
+        // marker nor a newline fits.
+        if (enterExpected(v, s, e, -1) !== v) h.pending = null
         if (next === v) return
         S.op.expect[h.i] = 1
         commit(h, next)
@@ -1142,14 +1291,21 @@ const RULES = {
         await focusFor(S, h, s, e)
         h.el.dispatchEvent(modKey(key))
         if (!editable(S, h) || h.composing) return
-        const r = formatModel(v, s, e, key)
+        const { value:next, pending } =
+            formatModel(v, s, e, key, h.pending?.formats ?? [])
         const max = maxOf(h)
         S.op.userPath = true
         S.op.overBefore = max >= 0 && v.length > max
-        // A wrap that does not fit is refused; an unwrap only shortens.
-        if (!r.unwrap && max >= 0 && r.value.length > max) return
+        // Whitespace gets no markers. Markers that do not fit are
+        // refused; a result that is no longer than before always applies.
+        if (next === v) {
+            // A step out of a run moves the caret, so it drops them.
+            h.pending = pending.length ? { at:s, formats:pending } : null
+            return
+        }
+        if (max >= 0 && next.length > Math.max(max, v.length)) return
         S.op.expect[h.i] = 1
-        commit(h, r.value)
+        commit(h, next)
     }),
 
     undo:rule('undo', 2, async (tc, S) => historyOp(tc, S, false)),
@@ -1162,6 +1318,7 @@ const RULES = {
             ['none', 'microtask', 'task'] as const), 'wait')
         h.el.focus()
         h.el.setSelectionRange(s, e)
+        moveTo(h, s, e)
         if (w === 'microtask') await micro()
         else if (w === 'task') await task()
     }),
@@ -1293,7 +1450,7 @@ const RULES = {
             return
         }
         h.parent = p
-        await freshSetup(h, () => parentEl(S, p).appendChild(h.el))
+        await freshSetup(S, h, () => parentEl(S, p).appendChild(h.el))
     }),
 
     detach:rule('detach', 0.7, async (tc, S) => {
@@ -1301,7 +1458,8 @@ const RULES = {
         h.el.remove()
         h.connected = false
         // Teardown ends the setup, and its composition with it.
-        endCompose(h)
+        h.pending = null
+        endCompose(S, h)
         await micro()
         await micro()
     }),
@@ -1310,7 +1468,7 @@ const RULES = {
         const h = detachedHost(tc, S)
         const p = tc.draw(gs.sampledFrom(PARENTS), 'parent')
         h.parent = p
-        await freshSetup(h, () => parentEl(S, p).appendChild(h.el))
+        await freshSetup(S, h, () => parentEl(S, p).appendChild(h.el))
     }),
 
     install:rule('install', 0.7, async (tc, S) => {
@@ -1364,13 +1522,15 @@ const RULES = {
             el.focus()
             el.dispatchEvent(new CompositionEvent('compositionstart',
                 { bubbles:true, data:'' }))
+            if (!h.composing) h.composeFrom = h.value
+            h.composeAt = h.pending?.at ?? null
             h.composing = true
             return
         }
         if (what === 'end') {
             el.dispatchEvent(new CompositionEvent('compositionend',
                 { bubbles:true, data:'' }))
-            endCompose(h)
+            endCompose(S, h)
             return
         }
         tc.assume(h.composing)
@@ -1383,7 +1543,7 @@ const RULES = {
             el.setAttribute('disabled', '')
             h.disabledAttr = true
         }
-        endCompose(h)
+        endCompose(S, h)
         await micro()
     }),
 
@@ -1408,6 +1568,7 @@ async function historyOp (tc:TC, S:MState, redo:boolean):Promise<void> {
     undoOrRedo(h.el, redo, ch)
     // History commands wait for a composition to end.
     if (!editable(S, h) || h.composing) return
+    h.pending = null
     if (!redo && h.cursor > 0) {
         h.cursor--
         h.value = h.hist[h.cursor]
@@ -1459,6 +1620,16 @@ function syncViolations (S:MState):Violation[] {
         }
         if (wellFormed(h.value) && !wellFormed(got)) {
             add('value', `lone surrogate in ${JSON.stringify(got)}`)
+        }
+        // 15 pending
+        if (h.pending) {
+            const active = el.activeFormats()
+            const missing = h.pending.formats
+                .filter(command => !active.includes(command))
+            if (missing.length) {
+                add('pending', `${missing} pending at ${h.pending.at}, ` +
+                    `active are ${JSON.stringify(active)}`)
+            }
         }
         // 5 inputs
         const want = op.expect[h.i]
@@ -1696,9 +1867,11 @@ async function machineCase (tc:TC):Promise<void> {
     document.body.append(formA, formB, loose, twin)
 
     const groupTimeout = UndoHistory.groupTimeout
-    const doc = document as Document&Record<string, unknown>
-    const addEL = Document.prototype.addEventListener
-    const rmEL = Document.prototype.removeEventListener
+    // `src/` calls these from the prototype (ADR-033), so a member put on
+    // `document` itself would see nothing.
+    const events = EventTarget.prototype
+    const addEL = events.addEventListener
+    const rmEL = events.removeEventListener
     const hadHm = Object.hasOwn(prismGlobal().languages, 'hm')
 
     const S:MState = {
@@ -1738,25 +1911,27 @@ async function machineCase (tc:TC):Promise<void> {
         window.addEventListener('error', onError)
         // Strict mode: every commit is its own undo step.
         UndoHistory.groupTimeout = 0
-        doc.addEventListener = function (
-            this:Document,
+        events.addEventListener = function (
+            this:EventTarget,
             type:string,
             listener:EventListenerOrEventListenerObject|null,
             options?:boolean|AddEventListenerOptions
         ) {
-            if (type === 'selectionchange' && listener) {
+            if (this === document && type === 'selectionchange' &&
+                listener) {
                 S.selection.add(listener)
             }
             return addEL.call(this, type,
                 listener as EventListenerOrEventListenerObject, options)
         }
-        doc.removeEventListener = function (
-            this:Document,
+        events.removeEventListener = function (
+            this:EventTarget,
             type:string,
             listener:EventListenerOrEventListenerObject|null,
             options?:boolean|EventListenerOptions
         ) {
-            if (type === 'selectionchange' && listener) {
+            if (this === document && type === 'selectionchange' &&
+                listener) {
                 S.selection.delete(listener)
             }
             return rmEL.call(this, type,
@@ -1807,8 +1982,8 @@ async function machineCase (tc:TC):Promise<void> {
         for (const l of S.loads) if (!l.settled) l.reject()
         for (let i = 0; i < 4; i++) await micro()
         window.requestAnimationFrame = rawRaf
-        Reflect.deleteProperty(doc, 'addEventListener')
-        Reflect.deleteProperty(doc, 'removeEventListener')
+        events.addEventListener = addEL
+        events.removeEventListener = rmEL
         UndoHistory.groupTimeout = groupTimeout
         window.removeEventListener('error', onError)
         if (!hadHm) Reflect.deleteProperty(prismGlobal().languages, 'hm')
