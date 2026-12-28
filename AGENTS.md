@@ -1186,12 +1186,32 @@ public API in `test/index.ts` (browser) or `test/ssr.ts` (Node).
 
 ### Property suites are not on `wip`
 
-`test/prop/` and its `npm run prop:*` scripts exist only on
-`proptest-discovery`, which must never be merged into `wip`. A change to
-them cannot go on a branch cut from `wip`. Commit it on a branch cut
-from `proptest-discovery` (merge `wip` into that one), then
-fast-forward `proptest-discovery` to it from the worktree that has it
-checked out.
+`test/prop/`, the fast-check suites and their `npm run prop:*` scripts,
+is on no branch that `wip` or `main` descends from. It is on
+`proptest-discovery` and on four branches cut from it, each with
+commits the others lack: `prop/host-pipeline`, `prop/incremental`,
+`prop/real-input` and `proptest-discovery-04-srt-oracle`. None has a
+worktree; add one with `git worktree add` to work on a suite, and
+remove it afterwards.
+
+Never `git merge` one of them into `wip`, nor `wip` into one of them.
+They fork from 0.0.3 and hold, commit by commit, the fixes that `main`
+took as squashes, so a merge conflicts in most of `src/`.
+`git merge-tree --write-tree --name-only wip <branch>` lists the
+conflicts and touches nothing.
+
+To bring a suite to `wip`, take its files, not its history: on a branch
+cut from `wip`, `git checkout <branch> -- test/prop/<file>`, then add
+`fast-check` as a dev dependency and a `prop:*` script. A suite imports
+`../../src/*` modules by name, so check that each still exists.
+
+The real-input suite (`real-input.mjs`, `real-input.page.ts` and
+`real-input-repro.mjs` on `prop/real-input`) has no script there: run
+`node test/prop/real-input.mjs`. It drives Chromium through Playwright
+and answers its page by route interception, so it binds no port and can
+run beside a tapout suite. It ran unchanged on the `src/` of 0.0.11, and
+found mismatches with a textarea within a few cases; `SURVEY=1` tallies
+the kinds and never fails. Triage those before it joins `npm test`.
 
 ### Constraint validation
 

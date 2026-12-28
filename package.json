@@ -146,7 +146,7 @@
   "dependencies": {
     "@preact/signals-core": "^1.15.0",
     "marked": "~18.3.0",
-    "microtags": "^0.1.12"
+    "microtags": "^0.1.16"
   },
   "devDependencies": {
     "@antithesishq/bombadil": "^0.8.1",
