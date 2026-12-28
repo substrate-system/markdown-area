@@ -1184,13 +1184,31 @@ Do not write tests that assert README or other documentation text.
 Validate documented examples by exercising the same calls through the
 public API in `test/index.ts` (browser) or `test/ssr.ts` (Node).
 
-### Property suites are not on `wip`
+### fast-check property suites
 
-`test/prop/`, the fast-check suites and their `npm run prop:*` scripts,
-is on no branch that `wip` or `main` descends from. It is on
-`proptest-discovery` and on four branches cut from it, each with
-commits the others lack: `prop/host-pipeline`, `prop/incremental`,
-`prop/real-input` and `proptest-discovery-04-srt-oracle`. None has a
+The real-input suite is on `wip`: `test/prop/real-input.mjs`, its page
+`test/prop/real-input.page.ts`, and `test/prop/real-input-repro.mjs`.
+`npm run prop:real-input` compares a `<markdown-area>` with a
+`<textarea>` under real Chromium input: Playwright sends keys, IME
+compositions and clipboard events through CDP. The header of
+`real-input.mjs` lists its environment variables (`RUNS`, `SEED`,
+`MODE`, `REPLAY`). It answers its page by route interception, so it
+binds no port and can run beside a tapout suite.
+
+It is not part of `npm test`: on the `src/` of 0.0.12 it finds
+mismatches within a few cases. `SURVEY=1` tallies the kinds and never
+fails. `npm run prop:real-input:repro` runs one fixed case per finding;
+a `not ok` there is an open finding, and the script still exits 0.
+Triage a mismatch as a Hegel failure is triaged: a defect in `src/` or
+in the suite's own model, never a weaker check.
+
+`npm run lint` skips `.mjs` files. Lint these with
+`npx eslint test/prop/`.
+
+The other fast-check suites are on no branch that `wip` or `main`
+descends from. They are on `proptest-discovery` and on three branches
+cut from it, each with commits the others lack: `prop/host-pipeline`,
+`prop/incremental` and `proptest-discovery-04-srt-oracle`. None has a
 worktree; add one with `git worktree add` to work on a suite, and
 remove it afterwards.
 
@@ -1200,18 +1218,11 @@ took as squashes, so a merge conflicts in most of `src/`.
 `git merge-tree --write-tree --name-only wip <branch>` lists the
 conflicts and touches nothing.
 
-To bring a suite to `wip`, take its files, not its history: on a branch
-cut from `wip`, `git checkout <branch> -- test/prop/<file>`, then add
-`fast-check` as a dev dependency and a `prop:*` script. A suite imports
-`../../src/*` modules by name, so check that each still exists.
-
-The real-input suite (`real-input.mjs`, `real-input.page.ts` and
-`real-input-repro.mjs` on `prop/real-input`) has no script there: run
-`node test/prop/real-input.mjs`. It drives Chromium through Playwright
-and answers its page by route interception, so it binds no port and can
-run beside a tapout suite. It ran unchanged on the `src/` of 0.0.11, and
-found mismatches with a textarea within a few cases; `SURVEY=1` tallies
-the kinds and never fails. Triage those before it joins `npm test`.
+To bring a suite to `wip`, take its files, not its history, as the
+real-input suite was: `git checkout <branch> -- test/prop/<file>`, then
+add a `prop:*` script. `fast-check` is already a dev dependency. A
+suite imports `../../src/*` modules by name, so check that each still
+exists.
 
 ### Constraint validation
 
